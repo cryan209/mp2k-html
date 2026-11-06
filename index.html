@@ -202,6 +202,22 @@ summary span { color:#8492a8; font-size:12px; margin-left:12px; }
 @media(max-width:600px) { .driver-detail dl { grid-template-columns:repeat(2,minmax(0,1fr)); }.driver-controls { align-items:flex-start; } }
 
 .trace-body { padding:0 14px 14px; }
+.track-live { margin-top:12px; }
+.track-player { font-size:12px; color:#c7d2e5; margin:10px 0 6px; font-variant-numeric:tabular-nums; }
+.track-cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; }
+.track-card { background:#0b1220; border:1px solid #253047; border-radius:6px; padding:8px 10px; min-width:0; transition:border-color .15s; }
+.track-card.playing { border-color:#3b4a6e; }
+.track-card.hit { border-color:#818cf8; }
+.track-card.ended,.track-card.resting { opacity:.6; }
+.track-card-title { font-size:11px; color:#93a6c5; }
+.track-card-notes { font:600 14px monospace; color:#e4ecf8; min-height:20px; margin:4px 0; display:flex; flex-wrap:wrap; gap:6px; overflow:hidden; }
+.track-card-notes .released { color:#6b7a94; font-weight:400; }
+.pitch-warning,.track-card-notes .pitch-warning { color:#fca5a5; }
+.driver-table tr.pitch-warning td { color:#fca5a5; }
+.track-pitch { position:relative; height:4px; background:#1b2539; border-radius:2px; margin:6px 0; }
+.track-pitch::before { content:''; position:absolute; left:50%; top:-2px; bottom:-2px; width:1px; background:#3b4a6e; }
+.track-pitch i { position:absolute; top:-2px; width:3px; height:8px; margin-left:-1px; background:#a5b4fc; border-radius:1px; }
+.track-card-meta { font:10px monospace; color:#8294b1; line-height:1.5; overflow-wrap:anywhere; }
 #driverNoteTimeline,#driverEnvelopeTimeline { display:block; width:100%; background:#080e18; border:1px solid #253047; border-radius:6px; margin-top:12px; }
 #driverNoteTimeline { height:240px; }#driverEnvelopeTimeline { height:100px; }
 </style>
@@ -240,6 +256,7 @@ summary span { color:#8492a8; font-size:12px; margin-left:12px; }
         <button class="ctrl" id="driverExport" type="button" disabled>Save snapshot</button>
       </div>
       <p class="mix-note" id="driverSummary">Start GSF playback to inspect the game's voice state.</p>
+      <div class="track-live" id="driverTrackGrid" aria-label="Live sequencer tracks" aria-live="off"></div>
       <div class="driver-table-wrap"><table class="driver-table">
         <thead><tr><th>Voice</th><th>Owner</th><th>Note</th><th>State</th><th>Envelope</th><th>Gain A / B</th><th>Instrument</th><th>Pitch</th></tr></thead>
         <tbody id="driverVoices"></tbody>
@@ -267,7 +284,7 @@ summary span { color:#8492a8; font-size:12px; margin-left:12px; }
         </div>
       </details>
       <details class="driver-tracks"><summary>Sequencer tracks <span>Controllers, instrument selections and voice links</span></summary>
-        <div class="driver-table-wrap"><table class="driver-table"><thead><tr><th>Player / track</th><th>State</th><th>Program candidates</th><th>Vol</th><th>Pan</th><th>Bend</th><th>Voices</th><th>Sequence cursor</th></tr></thead><tbody id="driverTracks"></tbody></table></div>
+        <div class="driver-table-wrap"><table class="driver-table"><thead><tr><th>Player / track</th><th>State</th><th>Notes</th><th>Program candidates</th><th>Vol / pan</th><th>Pitch</th><th>LFO</th><th>Gate · prio</th><th>Voices</th><th>Sequence cursor</th></tr></thead><tbody id="driverTracks"></tbody></table></div>
       </details>
       <p class="mix-note" id="driverWarnings"></p>
       <p class="mix-note">Driver gains are coefficients, not isolated audio levels. Instrument matches can be ambiguous; a track's current program can differ from its releasing voices. This view follows emulation ahead of playback.</p>

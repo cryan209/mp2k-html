@@ -85,6 +85,19 @@ controller state and instrument candidates. Select a voice for raw sample previe
 and detailed fields. Filter by player, include inactive slots, freeze the view or
 save a JSON snapshot. These controls do not modify the emulated driver.
 
+Live track cards above the voice table show what each running player's tracks are
+doing: notes sounding or releasing, program, volume/pan, the pitch offset the driver
+applies (bend + tune + LFO, with a ±2 semitone marker that moves with vibrato), LFO
+depth/speed/delay and gate time. Each player line gives BPM (`tempoI`) and the bar/beat
+position from the driver's tick clock (24 ticks per beat). Idle players are hidden
+unless inactive slots are included.
+
+Each PCM voice also gets a pitch check against MP2K's `MidiKeyToFreq`: the stored
+playback rate should match `sampleRate · 2^((key + pitchOffset/256 − 60)/12)` within
+half a cent. A voice that stays more than 25 cents off for three snapshots in a row
+is flagged in red with a warning — that pattern points at CPU arithmetic bugs (an
+inverted `UMULL` sign once put vibrato a semitone flat).
+
 Use `window.gs1Debug.gsfDriver()` for the structured snapshot. See
 [the driver layout and verification notes](docs/gs1-driver.md) for field offsets,
 detection checks, interpretation limits and the optional real-ROM integration test.

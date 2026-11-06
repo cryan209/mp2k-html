@@ -87,15 +87,48 @@
           volume: u8(address+0x12), pan: signed(u8(address+0x14)),
           bend: signed(u8(address+0x0e)), bendRange: u8(address+0x0f),
           modulation: signed(u8(address+0x16)), modulationMode: u8(address+0x18),
+          // MusicPlayerTrack fields per pret/pokeemerald m4a: keyM/pitM are the pitch offset
+          // the driver applies this frame (bend, tune and LFO combined), in 1/256 semitones.
+          gateTime: u8(address+4), patternLevel: u8(address+2), keyShift: signed(u8(address+0x0a)),
+          tune: signed(u8(address+0x0c)), pitchOffset: signed(u8(address+8))*256+u8(address+9),
+          outputVolume: [u8(address+0x11), u8(address+0x10)],
+          lfo: { depth: u8(address+0x17), speed: u8(address+0x19), phase: u8(address+0x1a),
+            delay: u8(address+0x1b), delayRemaining: u8(address+0x1c),
+            target: ['pitch','volume','pan'][u8(address+0x18)] || 'unknown' },
+          priority: u8(address+0x1d), echo: { volume: u8(address+0x1e), length: u8(address+0x1f) },
           sequence: u32(address+0x40), voiceHead: u32(address+0x20),
           instrumentBank: bank, programCandidates: [...programCandidates], voiceIds: [],
         };
         tracks.push(track); trackOwners.set(address, track);
       }
-      const tempoAt = groupAddress + 0x20;
+      const tempoAt = groupAddress + 0x20, u16 = address => u8(address) | u8(address+1)<<8;
+      const playerStatus = u32(groupAddress+4) >>> 0;
+      // tempoI = tempoD*tempoU/256 is the effective BPM; the driver ticks 24 per beat.
       groups.push({ address: groupAddress, songHeader: u32(groupAddress), updating: u32(groupAddress+0x34) !== MAGIC,
-        trackCapacity: trackCount, instrumentBank: bank, tempoIncrement: u8(tempoAt) | u8(tempoAt+1)<<8, tracks });
+        trackCapacity: trackCount, instrumentBank: bank, tempoIncrement: u16(tempoAt), tracks,
+        status: playerStatus, playing: !!u32(groupAddress) && !(playerStatus & 0x80000000) && !!(playerStatus & 0xffff),
+        activeTrackMask: playerStatus & 0xffff, clock: u32(groupAddress+0x0c), bpm: u16(tempoAt),
+        tempo: { base: u16(groupAddress+0x1c), scale: u16(groupAddress+0x1e) },
+        fade: { interval: u16(groupAddress+0x24), counter: u16(groupAddress+0x26), volume: u16(groupAddress+0x28) } });
       groupAddress = u32(groupAddress + 0x3c);
+    }
+    // MidiKeyToFreq: sampleRate * 2^((key + offset/256 - 60)/12), linearly interpolated within a
+    // semitone (<= 0.5 cent). A mismatch between this and the stored frequency means the CPU's
+    // pitch math went wrong (an inverted UMULL sign once cost a semitone here).
+    function pitchCheck(address, type, sampleHeader, owner) {
+      const actual = u32(address+0x20), key = u8(address+8);
+      if (!actual || !sampleHeader || !region(sampleHeader, 8)) return null;
+      const sampleRate = u32(sampleHeader+4) / 1024;
+      if (!sampleRate) return null;
+      // Fixed-rate voices (type bit 3) play at the sample's own rate; drivers disagree on what
+      // they store in the frequency field (Emerald keeps a key-scaled value, GS1 the raw rate),
+      // and the mixer ignores it, so there is nothing to check.
+      if (type & 8) return { expected: null, actual, errorCents: 0, offsetCents: 0, fixed: true };
+      const offset = owner ? owner.pitchOffset : 0;
+      const expected = sampleRate * 2 ** ((key + offset/256 - 60) / 12);
+      const nominal = sampleRate * 2 ** ((key - 60) / 12);
+      return { expected, actual, errorCents: 1200 * Math.log2(actual / expected),
+        offsetCents: 1200 * Math.log2(actual / nominal), fixed: false };
     }
     function readVoice(address, slot, pool) {
       const status = u8(address), type = u8(address+1), active = !!(status & 0xc7);
@@ -156,6 +189,7 @@
         gain: effective.map(value => value / 255), frequency: u32(address+0x20),
         frequencyUnits: isPcm ? 'Hz' : 'hardware pitch value',
         phaseStep: isPcm ? ((type&8) ? 1 : (Math.imul(u32(address+0x20), u32(base+0x18))>>>0)/0x800000) : null,
+        pitch: isPcm ? pitchCheck(address, type, sampleHeader, owner) : null,
         sample, ownerAddress, groupAddress: owner?.groupAddress ?? null, trackIndex: owner?.index ?? null,
         previous: u32(address+0x30), next: u32(address+0x34),
         instrumentCandidates, resolvedInstrumentCandidates, trackProgramCandidates: owner?.programCandidates || [],

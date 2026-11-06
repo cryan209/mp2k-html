@@ -26,7 +26,60 @@ No install step is required; the npm script only wraps Python's built-in static 
 
 `gsf_emulator.js` owns the LLE emulator boundary. It materializes ROM-backed payloads, applies minigsf patches from ZIP/7z/gsflib sets into a memory image, and runs the ARM7TDMI CPU/memory path for IO hooks, hot patches, timers, DMA, Direct Sound FIFO, and PSG square/wave/noise mixing.
 
-Playback through the standard GSF LLE path can stream in-browser or export a WAV. The decoder and emulator state are exposed for inspection with:
+Playback through the standard GSF LLE path can stream in-browser or export a WAV.
+
+A plain `.gba` with no MP2K song table falls back to LLE too: the whole cartridge runs
+as a single track, so ROMs with their own audio code play as they would on hardware.
+For example, [ulcplayer-gba](https://github.com/Aikku93/ulcplayer-gba) decodes
+[ULC](https://github.com/Aikku93/ulc-codec) audio on the ARM and streams 32,768 Hz
+stereo through the Direct Sound FIFOs. It runs at about 3.4× realtime headless, slower
+than MP2K sets because the decoder keeps the CPU busy (about half a million `SMULL`/
+`UMULL` per second). Only the audio is emulated; nothing is drawn on screen.
+
+The streaming pump keeps about 1.2 s of audio scheduled ahead. It produces back to
+back whenever it is under that target, yielding through a `MessageChannel` rather
+than a 4 ms-clamped `setTimeout`. After an underrun it rebuffers three chunks
+(0.45 s) before resuming, so a slow host gets one short gap rather than a stutter.
+In a simulated browser loop, ULC plays without gaps down to a host running about
+1.3× realtime.
+
+Checked against the reference `ulcdecodetool` built from ulc-codec, the emulated
+decode matches to within the GBA's 8-bit output. With noise fill disabled in both
+decoders, the correlation is 0.999 and the difference is 29.5 dB below the signal,
+against 32.7 dB for an ideal 8-bit rounding. As shipped, every band's level matches
+within 0.1 dB. High-band waveforms differ only where the codec synthesizes noise:
+the GBA player seeds its generator from the bitstream position, the desktop tool from
+a constant. The player's output is polarity-inverted relative to the desktop tool,
+which is inaudible.
+
+Three emulator fixes came out of that comparison:
+- Direct Sound now follows SOUNDCNT_H routing per speaker. ulcplayer sends FIFO A
+  left and FIFO B right, so it used to play mirrored. Castlevania: Harmony of
+  Dissonance routes A to both speakers.
+- A halted CPU wakes on the exact cycle a timer IRQ fires instead of at the end of
+  the scanline.
+- DMA that runs during a halt no longer stalls the first instruction after waking.
+
+Together, the last two kept ulcplayer's Timer1 IRQ, which re-arms the FIFO DMAs,
+from running late. When it ran late, the FIFO fetched one 16-byte burst too many
+or too few, and a 4,096-sample segment played 16 samples out of place: a faint
+click every few seconds.
+
+Streaming plays at the exact timer-derived rate (32,768 Hz here). It falls back to
+the rate measured during warmup only when the two disagree by more than 10%. That
+measurement now uses the exact cycle of the first FIFO sample. Before, the sample
+was timestamped only between instruction batches, and a batch can contain a long
+`IntrWait` halt. The measured rate came out at 39–57 kHz, so ulcplayer tracks
+played 20–75% fast.
+
+For ulcplayer-gba ROMs the app reads the player's `SoundFiles` table (track count, then
+data/name pointers to `ULC2` streams), so every track is listed with its name and
+length. Selecting one boots the ROM and presses its own buttons: A for the first track,
+R once per later track. Audio from that boot phase is discarded. The emulated keypad
+(`KEYINPUT`, 0x04000130) idles at 0x03FF with no buttons held; set
+`gs1Debug.gsf().bus.keysPressed` to a bitmask (bit 0 = A … bit 9 = L) to press keys.
+
+The decoder and emulator state are exposed for inspection with:
 
 ```js
 window.gs1Debug.gsfReport()

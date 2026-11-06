@@ -158,6 +158,32 @@ check(st.r0 === 42 && st.r1 === 1, 'selfTest ARM basics (r0=42, r1=1)');
   check((cpu.regs[2] >>> 0) === 0x11000022, 'odd LDRH rotates (got ' + (cpu.regs[2] >>> 0).toString(16) + ')');
 })();
 
+// --- 7a. KEYINPUT idles released (active-low), is read-only, and reflects pressed keys ---
+(function () {
+  var bus = freshBus();
+  check(bus.read16(0x04000130) === 0x03ff, 'KEYINPUT idles at 0x03FF (got ' + bus.read16(0x04000130).toString(16) + ')');
+  bus.write16(0x04000130, 0);
+  check(bus.read16(0x04000130) === 0x03ff, 'KEYINPUT ignores writes');
+  bus.keysPressed = (1 << 0) | (1 << 8); // A + R
+  check(bus.read16(0x04000130) === 0x02fe, 'KEYINPUT clears bits for pressed keys');
+})();
+
+// --- 7a2. ulcplayer-gba SoundFiles playlist detection ---
+(function () {
+  var eng = new E.StandardGsfEngine();
+  var rom = new Uint8Array(0x400), view = new DataView(rom.buffer), base = 0x08000000;
+  function ulc(off, blocks) { rom.set([0x55, 0x4c, 0x43, 0x32], off); view.setUint16(off + 4, 2048, true); view.setUint32(off + 8, blocks, true); view.setUint32(off + 12, 32768, true); }
+  function str(off, s) { for (var i = 0; i < s.length; i++) rom[off + i] = s.charCodeAt(i); }
+  ulc(0x200, 16); ulc(0x280, 32); str(0x300, 'First'); str(0x320, 'Second');
+  view.setUint32(0x100, 2, true);
+  view.setUint32(0x104, base + 0x200, true); view.setUint32(0x108, base + 0x300, true);
+  view.setUint32(0x10c, base + 0x280, true); view.setUint32(0x110, base + 0x320, true);
+  var list = eng._detectUlcPlaylist(rom, rom.length);
+  check(list && list.tracks.length === 2 && list.tracks[1].name === 'Second' && list.tracks[0].seconds === 1,
+    'ulcplayer SoundFiles table detected with names and lengths');
+  check(eng._detectUlcPlaylist(new Uint8Array(0x400), 0x400) === null, 'no playlist in a blank ROM');
+})();
+
 // --- 7b. long multiply signedness: bit 22 set = SMULL, clear = UMULL ---
 // MP2K's MidiKeyToFreq relies on UMULL by fineAdjust<<24; treating it as signed dropped
 // pitch by a semitone whenever fine pitch >= 128 (Golden Sun vibrato warble).
@@ -181,7 +207,37 @@ check(st.r0 === 42 && st.r1 === 1, 'selfTest ARM basics (r0=42, r1=1)');
     'SMULLS -1*1 sets N, clears Z');
 })();
 
-// --- 8. Halt wakes on mid-frame timer IRQ at scanline granularity ---
+// --- 7c. long multiply matches a BigInt reference for random and edge operands ---
+(function () {
+  var ops = [0xe0832190, 0xe0a32190, 0xe0c32190, 0xe0e32190]; // umull, umlal, smull, smlal
+  var edges = [0, 1, 2, 0xffff, 0x10000, 0x7fffffff, 0x80000000, 0x80000001, 0xfffffffe, 0xffffffff];
+  var count = 4000, seed = 0x1234567;
+  function rnd() { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; var x = seed; seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return ((x & 0xffff0000) | (seed >>> 16)) >>> 0; }
+  function operand(i) { return (i % 3 === 0) ? edges[(i >>> 2) % edges.length] : rnd(); }
+  var memory = E.createMemoryImage();
+  var view = new DataView(memory.rom.buffer);
+  for (var i = 0; i < count; i++) view.setUint32(i * 4, ops[i & 3], true);
+  var bus = new E.GbaMemoryBus(memory);
+  var cpu = new E.Arm7Cpu(bus, 0x08000000);
+  var M64 = (BigInt(1) << BigInt(64)) - BigInt(1), bad = 0, firstBad = '';
+  for (var j = 0; j < count; j++) {
+    var a = operand(j), b = operand(j + 7), lo0 = rnd(), hi0 = rnd(), op = ops[j & 3];
+    cpu.regs[0] = a | 0; cpu.regs[1] = b | 0; cpu.regs[2] = lo0 | 0; cpu.regs[3] = hi0 | 0;
+    cpu.step();
+    var signed = !!(op & 0x00400000), acc = !!(op & 0x00200000);
+    var A = signed ? BigInt(a | 0) : BigInt(a), B = signed ? BigInt(b | 0) : BigInt(b);
+    var r = A * B;
+    if (acc) r += (BigInt(hi0) << BigInt(32)) + BigInt(lo0);
+    r &= M64;
+    var gotLo = cpu.regs[2] >>> 0, gotHi = cpu.regs[3] >>> 0;
+    if (BigInt(gotLo) !== (r & BigInt(0xffffffff)) || BigInt(gotHi) !== (r >> BigInt(32))) {
+      if (!bad++) firstBad = 'op ' + op.toString(16) + ' a=' + a.toString(16) + ' b=' + b.toString(16);
+    }
+  }
+  check(bad === 0, 'long multiply matches BigInt reference (' + bad + ' mismatches' + (bad ? ', first ' + firstBad : '') + ')');
+})();
+
+// --- 8. Halt wakes on the exact cycle of a mid-frame timer IRQ ---
 (function () {
   var memory = E.createMemoryImage();
   var view = new DataView(memory.rom.buffer);
@@ -194,8 +250,62 @@ check(st.r0 === 42 && st.r1 === 1, 'selfTest ARM basics (r0=42, r1=1)');
   bus.write16(0x04000100, 0x10000 - 5000);
   bus.write16(0x04000102, 0x00c0); // enable + irq
   cpu.step(); // executes SWI Halt
-  check(bus.cycles > 4000 && bus.cycles < 20000, 'Halt woke mid-frame on timer IRQ (cycles=' + bus.cycles + ')');
+  check(bus.cycles >= 5000 && bus.cycles < 5000 + 16, 'Halt woke on the timer IRQ cycle, not the scanline end (cycles=' + bus.cycles + ')');
   check((bus.read16(0x04000202) & 0x0008) !== 0, 'timer0 IF bit set');
+})();
+
+// --- 8b. Cascaded timer IRQ wakes Halt on time, without halted-DMA stall in the ISR ---
+// ulcplayer-gba's Timer1 (cascade from the 512-cycle FIFO timer) IRQ re-arms its sound
+// DMAs; it must run within one sample period or the FIFO fetches a burst too many/few.
+// FIFO refills during the halt used to be billed to the ISR's first instruction.
+(function () {
+  var memory = E.createMemoryImage();
+  var view = new DataView(memory.rom.buffer);
+  view.setUint32(0, 0xef020000, true); // swi 0x02 (Halt)
+  view.setUint32(4, 0xeafffffe, true); // b . (after the halt)
+  var bus = new E.GbaMemoryBus(memory);
+  var cpu = new E.Arm7Cpu(bus, 0x08000000);
+  bus.fastMode = cpu.fastMode = true;
+  bus.write32(0x03001000, 0xe3a01001);  // ISR: mov r1, #1
+  bus.write32(0x03001004, 0xe12fff1e);  //      bx lr
+  bus.write32(0x03007ffc, 0x03001000);
+  bus.write16(0x04000200, 0x0010);      // IE: timer1
+  bus.write16(0x04000208, 0x0001);      // IME
+  bus.write16(0x04000100, 0x10000 - 512);
+  bus.write16(0x04000104, 0x10000 - 64); // overflows on timer0's 64th overflow
+  bus.write16(0x04000106, 0x00c4);       // enable + irq + cascade
+  // FIFO A on timer0, fed by DMA1 in sound-FIFO mode, so refill bursts run during the halt.
+  bus.write16(0x04000084, 0x0080);
+  bus.write16(0x04000082, 0x0b04);
+  bus.write32(0x040000bc, 0x02000000);
+  bus.write32(0x040000c0, 0x040000a0);
+  bus.write16(0x040000c6, 0xb640);
+  bus.write16(0x04000102, 0x0080);       // timer0 enable (CPU clocked)
+  var start = bus.cycles, isrAt = -1, origStep = cpu._stepFast;
+  cpu._stepFast = function () {
+    if (isrAt < 0 && (this.regs[15] >>> 0) === 0x03001004) isrAt = bus.cycles - start;
+    return origStep.call(this);
+  };
+  for (var i = 0; i < 8 && isrAt < 0; i++) cpu._stepFast();
+  check((bus.fifoDmaRunTally || 0) > 2, 'FIFO DMA refilled during the halt (' + (bus.fifoDmaRunTally || 0) + ' bursts)');
+  check(isrAt >= 64 * 512 && isrAt < 64 * 512 + 24,
+    'cascaded timer1 ISR runs on the overflow cycle, no halted-DMA stall billed (' + isrAt + ' cycles, expected ~' + 64 * 512 + ')');
+})();
+
+// --- 8c. First FIFO sample is stamped on its exact cycle (warmup rate estimate) ---
+// A batch-boundary stamp landed after a long IntrWait halt and inflated ulcplayer's
+// 32768 Hz stream to an "observed" 39-57 kHz, which then won over the timer rate.
+(function () {
+  var bus = freshBus();
+  bus.write16(0x04000084, 0x0080);
+  bus.write16(0x04000082, 0x1304);
+  bus.cycles = 123456;
+  bus._fifoPush('A', 5);
+  bus._consumeSoundFifo(0);
+  check(bus.firstFifoSampleCycles === 123456, 'first FIFO sample stamped at its cycle (' + bus.firstFifoSampleCycles + ')');
+  bus.cycles = 200000;
+  bus._consumeSoundFifo(0);
+  check(bus.firstFifoSampleCycles === 123456, 'later samples keep the first-sample stamp');
 })();
 
 // --- 9. SWI decompression + MidiKey2Freq ---
@@ -241,9 +351,28 @@ check(st.r0 === 42 && st.r1 === 1, 'selfTest ARM basics (r0=42, r1=1)');
   var v = bus._mixPsgInto('A', 100);
   check(v === 0, 'master-disable silences mix');
   bus.write16(0x04000084, 0x0080);
-  bus.write16(0x04000082, 0x0004); // DMA A 100%
+  bus.write16(0x04000082, 0x0104); // DMA A 100%, routed right
   var v2 = bus._mixPsgInto('A', 100);
   check(v2 === 400, 'master-enable passes DS at full scale (got ' + v2 + ')');
+  // SOUNDCNT_H routing: stream A is the right speaker, stream B the left.
+  bus.write16(0x04000082, 0x000c); // no FIFO routed anywhere
+  check(bus._mixPsgInto('A', 100) === 0 && bus._mixPsgInto('B', 100) === 0, 'unrouted Direct Sound is silent');
+  bus.write16(0x04000082, 0x120c); // ulcplayer-gba: A left, B right
+  bus.fifoLastA = 20; bus.fifoLastB = -30;
+  var right = bus._mixPsgInto('A', 20), left = bus._mixPsgInto('B', -30);
+  check(right === -120 && left === 80, 'A-left/B-right routing is not mirrored (right ' + right + ', left ' + left + ')');
+  bus.write16(0x04000082, 0x0304); // A to both speakers (Castlevania HoD)
+  bus.fifoLastA = 25; bus.fifoLastB = 99;
+  check(bus._mixPsgInto('A', 25) === 100 && bus._mixPsgInto('B', 99) === 100, 'A routed to both speakers plays on both');
+  bus.fifoLastA = 0; bus.fifoLastB = 0;
+  // Same-timer FIFOs: the right speaker (stream A) must take the B byte popped on this
+  // same overflow, not the previous one, or that side lags by a sample.
+  bus.write16(0x04000082, 0x120c);
+  bus._fifoPush('A', 10); bus._fifoPush('B', 33);
+  bus._consumeSoundFifo(0);
+  var lastRight = bus.fifoSamplesA[bus.fifoSamplesA.length - 1], lastLeft = bus.fifoSamplesB[bus.fifoSamplesB.length - 1];
+  check(lastRight === 132 && lastLeft === 40, 'same-tick B byte reaches the right speaker without a 1-sample lag (right ' + lastRight + ', left ' + lastLeft + ')');
+  bus.fifoLastA = 0; bus.fifoLastB = 0;
 
   bus.write8(0x04000084, 0x8f);
   check(bus.read8(0x04000084) === 0x80, 'SOUNDCNT_X low status bits are read-only when channels are off');

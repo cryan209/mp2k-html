@@ -371,7 +371,8 @@ async function loadBufferIntoUi(buf, source = {}) {
       if (gsfRom) { buf = gsfRom; setStatus('GSF decompressed, detecting engine…'); }
       count = await player.loadROM(buf, gsfRom
         ? { kind: 'GSF', name: source.name || 'Dropped GSF', gsfTags, ...(gsfProgram || {}) }
-        : { kind: 'ROM', name: source.name || 'Dropped ROM' });
+        : { kind: 'ROM', name: source.name || 'Dropped ROM' });      // No MP2K data in a plain ROM: let LLE run the cartridge's own sound code instead.
+      if (!count && !gsfRom && standardGsfEngine) standardGsfEngine.loadRawRom(buf, source);
     }
     await finishNonGbsLoad(count);
   } catch (err) {
@@ -417,7 +418,12 @@ async function finishNonGbsLoad(count) {
   if (count === 0 && standardGsfEngine?.canPlay()) {
     engineSel.value = 'gsf-lle';
     populateGsfEntrySongList();
-    setStatus(`No MP2K song table found — using GSF LLE engine (${standardGsfEngine.entries.length} tracks)`);
+    const playlist = standardGsfEngine.source?.playlist;
+    setStatus(playlist
+      ? `ulcplayer-gba ROM — ${playlist.count} tracks; GSF LLE runs the ROM's own decoder and selects tracks with its buttons. Press ▶`
+      : standardGsfEngine.source?.kind === 'rom'
+      ? 'No MP2K song table found — the GSF LLE engine will run this ROM\'s own sound code. Press ▶'
+      : `No MP2K song table found — using GSF LLE engine (${standardGsfEngine.entries.length} tracks)`);
   } else if (count === 0) {
     setStatus('No MP2K song table found. Is this an MP2k GBA ROM or valid GSF?');
   } else {
@@ -437,7 +443,8 @@ function populateGsfEntrySongList() {
   entries.forEach((entry, i) => {
     const opt = document.createElement('option');
     opt.value = i;
-    opt.textContent = entry.name || entry.key || `Track ${i + 1}`;
+    const length = entry.seconds > 0 ? ` (${Math.floor(entry.seconds / 60)}:${String(Math.round(entry.seconds % 60)).padStart(2, '0')})` : '';
+    opt.textContent = `${entry.name || entry.key || `Track ${i + 1}`}${length}`;
     sel.appendChild(opt);
   });
   sel.disabled = entries.length <= 1;

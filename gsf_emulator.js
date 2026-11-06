@@ -313,6 +313,8 @@
       this.dmaSrcTraceB = [];
       this.fifoLastA = 0;
       this.fifoLastB = 0;
+      this._peekB = undefined; // same-tick FIFO B byte while FIFO A pops (see _consumeSoundFifo)
+      this.firstFifoSampleCycles = -1;
       this.fifoFillBytesA = 0;
       this.fifoFillBytesB = 0;
       this.fifoDmaLog = [];
@@ -387,6 +389,13 @@
 
     read8(addr) {
       addr >>>= 0;
+      // KEYINPUT is active-low: 0x03FF means no buttons held. It used to read as 0 (every
+      // button held), which homebrew input loops took as a burst of presses on boot.
+      if ((addr & 0xfffffffe) === 0x04000130) {
+        this.keyReads = (this.keyReads || 0) + 1;
+        const value = ~(this.keysPressed || 0) & 0x03ff;
+        return addr & 1 ? value >>> 8 : value & 0xff;
+      }
       // Timer counter readback: reading TM0-3CNT_L/H returns the live counter, not the reload value.
       // GBA hardware uses a separate shadow reload register; reads reflect the running counter.
       if (addr >= 0x04000100 && addr <= 0x04000109) {
@@ -491,6 +500,7 @@
         this._logIoWrite(addr, value, 1);
         return;
       }
+      if (addr === 0x04000130 || addr === 0x04000131) return; // KEYINPUT is read-only
       // IF is write-one-to-clear. Hardware IRQ sources set these bits internally;
       // CPU-visible writes acknowledge requests instead of storing the written value.
       if (addr === 0x04000202 || addr === 0x04000203) {
@@ -1047,6 +1057,16 @@
       const soundCntH = (this.io[0x82] | (this.io[0x83] << 8));
       const timerSelA = (soundCntH >>> 10) & 1;
       const timerSelB = (soundCntH >>> 14) & 1;
+      if (timerSelA === timerCh && timerSelB === timerCh) {
+        // Both FIFOs pop on this overflow; A (the right speaker's pop) runs first, so
+        // when B is routed right too, mix in the B byte about to pop rather than the
+        // previous one — otherwise that side lags the other by one sample.
+        this._peekB = this.fifoLenB ? (this.fifoQueueB[this.fifoHeadB] || 0) : this.fifoLastB;
+        this._consumeFifoChannel('A');
+        this._peekB = undefined;
+        this._consumeFifoChannel('B');
+        return;
+      }
       if (timerSelA === timerCh) this._consumeFifoChannel('A');
       if (timerSelB === timerCh) this._consumeFifoChannel('B');
     }
@@ -1120,6 +1140,10 @@
       const value = shifted == null ? (channel === 'A' ? this.fifoLastA : this.fifoLastB) : shifted;
       const meta = (collectTrace && !wasEmpty) ? this._fifoMetaShift(channel) : null;
       const mixed = this._mixPsgInto(channel, value);
+      // Exact cycle of the first output sample since the arrays were last emptied. The
+      // warmup rate estimate needs it: sampling it between instruction batches was late
+      // whenever a batch contained a long BIOS halt that kept the FIFO running.
+      if (!this.fifoSamplesA.length && !this.fifoSamplesB.length) this.firstFifoSampleCycles = this.cycles;
       if (channel === 'A') {
         this.fifoLastA = value;
         this.fifoSamplesA.push(mixed);
@@ -1286,9 +1310,19 @@
       const masterVol = isRight ? (soundCntL & 7) : ((soundCntL >>> 4) & 7); // 0-7
       const psgVolumeRatio = [0.25, 0.5, 1, 1][soundCntH & 3];
 
+      // The "A" stream is the right speaker and "B" the left (pushed on each FIFO's
+      // pop). Each side mixes whichever Direct Sound FIFOs SOUNDCNT_H routes to it:
+      // bit8/bit9 = A right/left, bit12/bit13 = B right/left. MP2K routes A→right and
+      // B→left, but other code differs — ulcplayer-gba (0x120C) sends A left, B right,
+      // which used to play mirrored. The other FIFO contributes its latest popped byte.
       // SOUNDCNT_H bit2 (DMA Sound A) / bit3 (DMA Sound B): 0=50%, 1=100% volume.
-      const dmaFull = !!(soundCntH & (channel === 'A' ? 0x04 : 0x08));
-      const dsScaled = dsValue * 4 * (dmaFull ? 1 : 0.5);
+      const valueA = channel === 'A' ? dsValue : this.fifoLastA;
+      const valueB = channel === 'B' ? dsValue : this._peekB !== undefined ? this._peekB : this.fifoLastB;
+      const routeA = soundCntH & (isRight ? 0x0100 : 0x0200);
+      const routeB = soundCntH & (isRight ? 0x1000 : 0x2000);
+      const dsA = routeA ? valueA * 4 * ((soundCntH & 0x04) ? 1 : 0.5) : 0;
+      const dsB = routeB ? valueB * 4 * ((soundCntH & 0x08) ? 1 : 0.5) : 0;
+      const dsScaled = dsA + dsB;
 
       let psgMix = 0;
       const psgOut = this._psgOutputsAt(this.cycles);
@@ -1306,7 +1340,7 @@
         monitor.count[side]++;
         for (let source = 0; source < 6; source++) {
           let sample = 0;
-          if (source < 2) sample = source === (isRight ? 0 : 1) ? dsScaled : 0;
+          if (source < 2) sample = source === 0 ? dsA : dsB;
           else if (soundCntL & (1 << ((isRight ? 8 : 12) + source - 2))) {
             sample = psgOut[source - 2] * (128 / 15) * psgVolumeRatio * (masterVol / 7);
           }
@@ -1542,6 +1576,58 @@
     // right time instead of being coalesced at the next VBlank.
     advanceScanline() {
       this.stepCycles(GBA_CYCLES_PER_SCANLINE - (this.frameCycles % GBA_CYCLES_PER_SCANLINE));
+    }
+
+    // One step of a halted CPU: to the next scanline boundary (where HBlank/VCount/VBlank
+    // IRQs fire), or to the exact cycle of an earlier timer IRQ. Hardware wakes from
+    // Halt on the cycle an IRQ fires; waking only at scanline ends delivered timer IRQs
+    // up to ~1232 cycles late. ulcplayer-gba re-arms its FIFO DMAs from a Timer1 IRQ
+    // and needs that inside one sample period (512 cycles at 32 kHz), or the FIFO can
+    // fetch one 16-byte burst too many/few and a 4096-sample segment plays shifted.
+    advanceHalted() {
+      const toLine = GBA_CYCLES_PER_SCANLINE - (this.frameCycles % GBA_CYCLES_PER_SCANLINE);
+      const toIrq = this.nextTimerIrqCycles() - this.cycles;
+      this.stepCycles(toIrq > 0 && toIrq < toLine ? toIrq : toLine);
+      // DMA that ran while halted (FIFO refills: 12 cycles per burst) overlapped the
+      // idle time. Left in stallCycles it was billed to the first instruction after
+      // waking (the IRQ handler's), delaying it by 24 cycles per stereo refill for the
+      // whole halt — up to ~770 cycles, enough to push ulcplayer's DMA re-arm past the
+      // next sample.
+      this.stallCycles = 0;
+    }
+
+    // Absolute cycle of the next overflow of any timer with its IRQ enabled, or
+    // Infinity. A cascaded timer's overflow is projected from its CPU-clocked source
+    // timer; deeper cascade chains fall back to that source's next overflow (stepping
+    // toward the IRQ one overflow at a time, still never late).
+    nextTimerIrqCycles() {
+      let irqMask = 0;
+      for (let ch = 0; ch < 4; ch++) {
+        const ctrl = this.timerControls[ch];
+        if ((ctrl & 0xc0) === 0xc0) irqMask |= 1 << ch;
+      }
+      if (!irqMask) return Infinity;
+      this._flushTimers();
+      const remainingFor = ch => (0x10000 - this.timerCounters[ch]) * TIMER_PRESCALERS[this.timerControls[ch] & 3] - this.timerPhases[ch];
+      let best = Infinity;
+      for (let ch = 0; ch < 4; ch++) {
+        if (!(irqMask & (1 << ch))) continue;
+        let at;
+        if (this.timerCpuMask & (1 << ch)) {
+          at = this.cycles + Math.max(1, remainingFor(ch));
+        } else {
+          const src = ch - 1;
+          if (!(this.timerCpuMask & (1 << src))) {
+            at = this.nextTimerEventCycles;
+          } else {
+            const period = (0x10000 - this.timerReloads[src]) * TIMER_PRESCALERS[this.timerControls[src] & 3];
+            const overflowsNeeded = 0x10000 - this.timerCounters[ch];
+            at = this.cycles + Math.max(1, remainingFor(src)) + (overflowsNeeded - 1) * period;
+          }
+        }
+        if (at < best) best = at;
+      }
+      return best;
     }
 
     // Watch every VBlank IRQ dispatch to see whether execution actually reaches the
@@ -2727,14 +2813,26 @@
       const rs = (instr >>> 8) & 0xf;
       const rm = instr & 0xf;
       const pc = (this.regs[15] - 4) >>> 0;
-      const a = isSigned ? BigInt(this.regs[rm] | 0) : BigInt(this.regs[rm] >>> 0);
-      const b = isSigned ? BigInt(this.regs[rs] | 0) : BigInt(this.regs[rs] >>> 0);
-      let result = a * b;
-      if (accumulate) {
-        result += (BigInt(this.regs[rdHi] >>> 0) << 32n) | BigInt(this.regs[rdLo] >>> 0);
+      // Exact 32x32->64 in doubles via 16-bit halves; BigInt allocation per multiply was a
+      // hot spot for DSP-heavy code (ULC's MDCT issues ~0.5M long multiplies per second).
+      const a = this.regs[rm] >>> 0, b = this.regs[rs] >>> 0;
+      const aLo = a & 0xffff, aHi = a >>> 16, bLo = b & 0xffff, bHi = b >>> 16;
+      const mid = aHi * bLo + aLo * bHi;                 // < 2^33, exact
+      const midHi = Math.floor(mid / 65536);
+      let low = aLo * bLo + (mid - midHi * 65536) * 65536; // < 2^33, exact
+      const carry = low >= 4294967296 ? 1 : 0;
+      let lo = low >>> 0;
+      let hi = (aHi * bHi + midHi + carry) >>> 0;
+      if (isSigned) {
+        // Signed product = unsigned product - 2^32 * (b if a < 0) - 2^32 * (a if b < 0).
+        if (a & 0x80000000) hi = (hi - b) >>> 0;
+        if (b & 0x80000000) hi = (hi - a) >>> 0;
       }
-      const lo = Number(result & 0xffffffffn) >>> 0;
-      const hi = Number((result >> 32n) & 0xffffffffn) >>> 0;
+      if (accumulate) {
+        const sum = lo + (this.regs[rdLo] >>> 0);
+        lo = sum >>> 0;
+        hi = (hi + (this.regs[rdHi] >>> 0) + (sum >= 4294967296 ? 1 : 0)) >>> 0;
+      }
       this._writeReg(rdLo, lo, 'arm-long-mul', pc);
       this._writeReg(rdHi, hi, 'arm-long-mul', pc);
       if (setFlags) {
@@ -3531,8 +3629,9 @@
       const MAX_SLICES = GBA_TOTAL_SCANLINES * 8; // 8 frames worth
       let slices = 0;
       const cyclesBeforeWait = this.bus.cycles;
-      while (!this.bus.haltPendingIrq() && slices < MAX_SLICES) {
-        this.bus.advanceScanline();
+      const haltDeadline = this.bus.cycles + MAX_SLICES * GBA_CYCLES_PER_SCANLINE;
+      while (!this.bus.haltPendingIrq() && this.bus.cycles < haltDeadline) {
+        this.bus.advanceHalted();
         slices++;
       }
       this.haltedCycles += this.bus.cycles - cyclesBeforeWait;
@@ -3565,8 +3664,9 @@
         this.bus.write16(0x04000202, mask); // acknowledge stale IF so we wait for a fresh edge
       }
       const MAX_SLICES = GBA_TOTAL_SCANLINES * 8;
+      const waitDeadline = this.bus.cycles + MAX_SLICES * GBA_CYCLES_PER_SCANLINE;
       let sawHwIrq = false;
-      for (let slices = 0; slices < MAX_SLICES; slices++) {
+      for (let slices = 0; this.bus.cycles < waitDeadline; slices++) {
         const flags = this.bus.read16(BIOS_FLAGS);
         if (flags & mask) {
           this.bus.write16(BIOS_FLAGS, flags & ~mask);
@@ -3579,7 +3679,7 @@
           return `intrwait ${tools.hex(mask, 4)} if-fallback after ${slices} scanlines`;
         }
         const cyclesBeforeAdvance = this.bus.cycles;
-        this.bus.advanceScanline();
+        this.bus.advanceHalted();
         this.haltedCycles += this.bus.cycles - cyclesBeforeAdvance;
         if (this.bus.haltPendingIrq(mask)) sawHwIrq = true;
         this._checkAndDispatchIrq(); // internally gated on CPSR.I, IME, and nesting depth
@@ -4333,6 +4433,103 @@
       }
     }
 
+    // ulcplayer-gba (github.com/Aikku93/ulcplayer-gba) keeps a SoundFiles table: u32 count,
+    // then {data, name} ROM pointers per track, each data block starting "ULC2" (u16 block
+    // size at +4, u32 block count at +8, u32 rate at +12). Tracks are switched from the
+    // keypad: A plays, R/L step next/previous.
+    _detectUlcPlaylist(rom, size) {
+      const words = new Uint32Array(rom.buffer, rom.byteOffset, size >>> 2);
+      const base = tools.GBA_ROM_BASE, limit = base + size;
+      const isUlc = ptr => { const o = ptr - base; return rom[o] === 0x55 && rom[o + 1] === 0x4c && rom[o + 2] === 0x43 && rom[o + 3] === 0x32; };
+      const text = ptr => {
+        let o = ptr - base, out = '';
+        for (let i = 0; i < 160 && o + i < size; i++) {
+          const c = rom[o + i];
+          if (!c) return out.length >= 2 ? out : null;
+          if (c < 32 || c > 126) return null;
+          out += String.fromCharCode(c);
+        }
+        return null;
+      };
+      for (let w = 0; w + 3 < words.length; w++) {
+        const count = words[w];
+        if (count < 1 || count > 256 || w + 1 + count * 2 > words.length) continue;
+        const data = words[w + 1];
+        if (data < base || data + 16 > limit || (data & 3) || !isUlc(data)) continue;
+        const tracks = [];
+        for (let i = 0; i < count; i++) {
+          const ptr = words[w + 1 + i * 2], namePtr = words[w + 2 + i * 2];
+          if (ptr < base || ptr + 16 > limit || !isUlc(ptr) || namePtr < base || namePtr >= limit) break;
+          const name = text(namePtr);
+          if (name == null) break;
+          const o = ptr - base, u16 = k => rom[o + k] | rom[o + k + 1] << 8, u32 = k => (u16(k) | u16(k + 2) << 16) >>> 0;
+          const blockSize = u16(4), blocks = u32(8), rate = u32(12);
+          tracks.push({ name, address: ptr, rate, seconds: rate ? blocks * blockSize / rate : null });
+        }
+        if (tracks.length === count) return { kind: 'ulcplayer', address: base + w * 4, tracks };
+      }
+      return null;
+    }
+
+    // Presses buttons the way a player would, pacing each press/release on the ROM's own
+    // KEYINPUT polling so it works however fast the main loop runs.
+    _runInputScript(script) {
+      if (!script?.length || !this.cpu || !this.bus) return;
+      const bus = this.bus, cpu = this.cpu, fast = bus.fastMode;
+      bus.fastMode = cpu.fastMode = true;
+      const deadline = bus.cycles + GBA_CPU_HZ * 6;
+      const runUntilPolled = polls => {
+        const target = (bus.keyReads || 0) + polls;
+        while ((bus.keyReads || 0) < target && bus.cycles < deadline && !cpu.halted) {
+          for (let i = 0; i < 256; i++) cpu._stepFast();
+        }
+      };
+      runUntilPolled(2); // let boot reach the input loop
+      for (const keys of script) {
+        bus.keysPressed = keys;
+        runUntilPolled(2);
+        bus.keysPressed = 0;
+        runUntilPolled(2);
+      }
+      // Drop audio from boot and the button presses (which briefly start each skipped track).
+      for (const key of ['fifoSamplesA', 'fifoSamplesB', 'dsOnlySamplesA', 'dsOnlySamplesB', 'dmaSrcTraceA', 'dmaSrcTraceB']) bus[key] = [];
+      bus.fastMode = cpu.fastMode = fast;
+    }
+
+    // A plain cartridge image (e.g. homebrew like ulcplayer-gba, which decodes its own codec
+    // on the ARM and streams it through the Direct Sound FIFOs) has no MP2K data for the HLE
+    // engine; running the whole ROM here plays whatever sound code it ships with.
+    loadRawRom(buf, source = {}) {
+      this.reset();
+      const bytes = new Uint8Array(buf);
+      if (!bytes.length) throw new Error('ROM is empty');
+      const size = Math.min(bytes.length, tools.GBA_ROM_LIMIT);
+      const name = source.name || 'Dropped ROM';
+      const program = {
+        name, data: bytes.subarray(0, size), loadAddr: tools.GBA_ROM_BASE,
+        clippedSize: size, endAddr: tools.GBA_ROM_BASE + size, region: { id: 'rom' },
+      };
+      this.source = { kind: 'rom', name, tags: {}, loadAddr: tools.GBA_ROM_BASE, dataSize: size };
+      const playlist = this._detectUlcPlaylist(program.data, size);
+      if (playlist) {
+        const KEY_A = 1 << 0, KEY_R = 1 << 8;
+        this.source.playlist = { kind: playlist.kind, address: playlist.address, count: playlist.tracks.length };
+        // Track 0: press A. Track n: R n times (each "next" starts playback of that track).
+        this.entries = playlist.tracks.map((track, index) => ({
+          name: track.name, tags: { title: track.name }, decoded: { program }, seconds: track.seconds,
+          input: index ? Array(index).fill(KEY_R) : [KEY_A],
+        }));
+      } else {
+        this.entries = [{ name: name.replace(/\.(gba|bin|agb)$/i, ''), tags: {}, decoded: { program } }];
+      }
+      this._rebuildMemoryForEntry(0);
+      if (bytes.length > size) this.memory.warnings.push(`ROM is ${bytes.length} bytes; only the first ${size} fit the cartridge space`);
+      this.decodeReport = this._makeDecodeReport();
+      this._initCpu();
+      this.state = 'loaded';
+      return this.source;
+    }
+
     async _loadArchive(buf, source = {}) {
       const files = source.archiveFiles || await tools.archiveFiles(buf);
       if (!files) return null;
@@ -4388,6 +4585,7 @@
       const entry = this._rebuildMemoryForEntry(index);
       this.decodeReport = this._makeDecodeReport();
       this._initCpu();
+      if (entry?.input) this._runInputScript(entry.input);
       return entry;
     }
 
@@ -4602,7 +4800,7 @@
     // buffer. Audio starts after a short warmup (enough samples to derive the source
     // rate); renderSeconds > 0 caps the stream length, <= 0 streams until stop().
     async play(renderSeconds = 0, entryIndex = this.activeEntryIndex || 0, options = {}) {
-      if (entryIndex !== this.activeEntryIndex) this.selectEntry(entryIndex);
+      if (entryIndex !== this.activeEntryIndex || this.entries[entryIndex]?.input) this.selectEntry(entryIndex);
       if (!this.cpu) this._initCpu();
       this.stop(); // tear down any previous stream before rewinding state
       const generation = this.playGeneration;
@@ -4704,6 +4902,11 @@
       // and the AudioContext then played slow and pitched down by the same ratio. Golden
       // Sun's high-rate mixer (21kHz) lost ~22% this way while stock-mp2k games (init
       // finishes almost immediately, so tiny error) sounded normal.
+      // ulcplayer-gba halts in IntrWait for many scanlines inside one batch, so the
+      // batch-boundary stamp landed after hundreds of samples and the "observed" rate
+      // came out 20-75% high (39 or 57 kHz for a 32768 Hz stream), which then won over
+      // the exact timer rate and played tracks fast. Use the bus's exact stamp.
+      if (firstSampleCycles >= 0 && this.bus.firstFifoSampleCycles >= 0) firstSampleCycles = this.bus.firstFifoSampleCycles;
       const postInitSeconds = firstSampleCycles >= 0 ? (this.bus.cycles - firstSampleCycles) / GBA_CPU_HZ : 0;
       const observedSourceRate = (postInitSeconds > 0.02 && sourceSamples > 256)
         ? Math.round(sourceSamples / postInitSeconds) : 0;
@@ -4808,7 +5011,7 @@
         stopped: false,
         ended: false,
         timer: null,
-        nextTime: ctx.currentTime + 0.15, // priming latency before the first chunk plays
+        nextTime: 0,    // in the past = starving: the first chunks prime a short runway
         srcPos: 0,      // continuous fractional read cursor into the source stream (absolute)
         consumed: 0,    // whole source samples consumed = floor(srcPos); drives trimming
         trimOffset: 0,  // samples spliced off the front of the live arrays
@@ -4839,6 +5042,10 @@
       // main-thread stalls (GC, extensions, layout) before an audible underrun.
       const TARGET_AHEAD_SEC = 1.2;
       const MIN_AHEAD_SEC = 0.4;
+      // When the playhead has caught up (start, or after an underrun), wait for this
+      // many chunks before restarting. Resuming with a single chunk on a slow host
+      // turned one gap into a run of stutters, each restart only ~50 ms ahead.
+      const REBUFFER_CHUNKS = 3;
 
       const producedTotal = () => stream.trimOffset + Math.max(bus.fifoSamplesA.length, bus.fifoSamplesB.length);
       const reachedEnd = () => engine.cpu.halted || (bus.cycles - cyclesAtStart) / GBA_CPU_HZ >= maxSeconds;
@@ -4848,8 +5055,10 @@
       };
 
       const scheduleChunk = (outN) => {
+        const resuming = stream.srcPos > 0; // the very first chunk is priming, not a gap
         const buffer = ctx.createBuffer(2, outN, outRate);
-        // SOUNDCNT_H convention used throughout: Sound A → right, Sound B → left.
+        // Stream A is the right output, stream B the left (SOUNDCNT_H routing is applied
+        // when the samples are mixed, see _mixPsgInto).
         const left = buffer.getChannelData(0);
         const right = buffer.getChannelData(1);
         let pos = stream.srcPos;
@@ -4876,7 +5085,7 @@
         stream.srcPos = pos;
         stream.consumed = Math.floor(pos);
         if (stream.nextTime < ctx.currentTime + 0.02) {
-          if (stream.consumed > 0) {
+          if (resuming) {
             stream.underruns++;
             if (stream.underruns <= 5) {
               console.warn(`[GsfEngine] stream underrun #${stream.underruns} (audible gap) — emulation fell behind the playhead`);
@@ -4930,8 +5139,13 @@
           // Emulate until a chunk's worth of new samples exists, bounded by a
           // wall-clock slice so the UI thread stays responsive.
           if (generation !== this.playGeneration) return false;
-          const deadline = now() + 12;
-          while (!reachedEnd() && producedTotal() - stream.consumed < SRC_NEEDED && now() < deadline) {
+          // Longer slices when the runway is low trade a little UI latency for less
+          // per-tick timer overhead (setTimeout clamps to >= 4 ms once nested).
+          const sliceMs = stream.nextTime - ctx.currentTime < MIN_AHEAD_SEC ? 30 : 14;
+          const deadline = now() + sliceMs;
+          const starving = stream.nextTime < ctx.currentTime + 0.02;
+          const needed = starving ? Math.ceil(OUT_CHUNK * ratio) * (REBUFFER_CHUNKS - 1) + SRC_NEEDED : SRC_NEEDED;
+          while (!reachedEnd() && producedTotal() - stream.consumed < needed && now() < deadline) {
             if (fastPlayback) {
               for (let i = 0; i < 512; i++) engine.cpu._stepFast();
             } else {
@@ -4942,7 +5156,9 @@
             // of this loop's bursty produce/idle cadence (see _recordCpuLoadSample).
             engine._recordCpuLoadSample();
           }
-          while (producedTotal() - stream.consumed >= SRC_NEEDED) scheduleChunk(OUT_CHUNK);
+          if (!starving || producedTotal() - stream.consumed >= needed || reachedEnd()) {
+            while (producedTotal() - stream.consumed >= SRC_NEEDED) scheduleChunk(OUT_CHUNK);
+          }
           if (reachedEnd()) {
             // Flush whatever full source samples remain as one final (shorter) chunk.
             const tailSrc = producedTotal() - stream.consumed;
@@ -4957,14 +5173,29 @@
           }
           trimConsumed();
         }
+        // Below target, keep producing back to back: idling here caps throughput at the
+        // slice/(slice+delay) duty cycle. An older graded 4–35 ms back-off parked the
+        // runway at ~0.4 s and underran on heavy ROMs (ulcplayer's ARM-side decoder runs
+        // only ~3x realtime) even with CPU to spare. Total work is identical either way,
+        // since production is gated on the runway; this only fills it sooner.
         const ahead = stream.nextTime - ctx.currentTime;
         const delayMs = ahead > TARGET_AHEAD_SEC
-          ? 50
-          : ahead > MIN_AHEAD_SEC
-            ? Math.min(35, Math.max(4, Math.round((ahead - MIN_AHEAD_SEC) * 500)))
-            : 0;
-        stream.timer = setTimeout(tick, delayMs);
+          ? Math.min(50, Math.max(4, Math.round((ahead - TARGET_AHEAD_SEC) * 1000)))
+          : 0;
+        if (delayMs > 0 || !yieldPort) stream.timer = setTimeout(tick, delayMs);
+        else yieldPort.postMessage(0);
       };
+      // Zero-delay yields go through a MessageChannel: nested setTimeout(0) is clamped
+      // to >= 4 ms, which against ~14 ms work slices capped production at ~80% of the
+      // main thread — the margin a ~1.3x-realtime ROM needs. stop() sets
+      // stream.stopped, which tick() checks first, so a pending message is harmless.
+      let yieldPort = null;
+      if (typeof MessageChannel !== 'undefined') {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => tick();
+        yieldPort = channel.port2;
+        stream.yieldChannel = channel;
+      }
       stream.timer = setTimeout(tick, 0);
 
       return this.diagnostics;
@@ -4978,6 +5209,7 @@
         this._stream = null;
         s.stopped = true;
         if (s.timer) clearTimeout(s.timer);
+        if (s.yieldChannel) { s.yieldChannel.port1.onmessage = null; s.yieldChannel.port1.close(); s.yieldChannel.port2.close(); }
         try { s.ctx.close(); } catch (_) { /* already closed */ }
       }
       if (this._audioSrc) { try { this._audioSrc.stop(); } catch (_) {} this._audioSrc = null; }
@@ -5001,12 +5233,12 @@
       this.stop();
       this.selectEntry(entryIndex); // clean rebuild so the render always starts from t=0
       const entry = this.entries[this.activeEntryIndex];
-      if (!(seconds > 0)) seconds = this._tagSeconds(entry?.tags?.length) || 90;
+      if (!(seconds > 0)) seconds = this._tagSeconds(entry?.tags?.length) || entry?.seconds || 90;
       seconds = Math.min(seconds, 300);
       const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
       this.bus.fastMode = true;
       this.cpu.fastMode = true;
-      const targetCycles = Math.round(GBA_CPU_HZ * seconds);
+      const targetCycles = this.bus.cycles + Math.round(GBA_CPU_HZ * seconds); // after any boot input
       let firstSampleCycles = -1;
       await new Promise(resolve => {
         const slice = () => {
@@ -5034,6 +5266,7 @@
       // Same rate preference as play(): the exact timer-derived rate wins when it
       // agrees with the post-first-sample production rate.
       const timerRate = this._directSoundSampleRate(0);
+      if (firstSampleCycles >= 0 && this.bus.firstFifoSampleCycles >= 0) firstSampleCycles = this.bus.firstFifoSampleCycles;
       const producedSeconds = firstSampleCycles >= 0 ? (this.bus.cycles - firstSampleCycles) / GBA_CPU_HZ : 0;
       const observed = (producedSeconds > 0.5 && producedSamples > 256) ? Math.round(producedSamples / producedSeconds) : 0;
       let rate;
@@ -5048,7 +5281,7 @@
         throw new Error(`render produced no audio${halted ? ` (CPU halted: ${haltReason})` : ''}`);
       }
 
-      // 16-bit stereo interleaved WAV; FIFO B → left, FIFO A → right (playback convention).
+      // 16-bit stereo interleaved WAV; stream B → left, stream A → right (routing applied in _mixPsgInto).
       const dataBytes = nSamples * 4;
       const buf = new ArrayBuffer(44 + dataBytes);
       const view = new DataView(buf);

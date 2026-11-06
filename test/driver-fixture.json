@@ -1,0 +1,270 @@
+{
+  "schemaVersion": 1,
+  "supported": true,
+  "driver": "MP2K / Sappy (SoundInfo v1)",
+  "address": 33558528,
+  "updating": false,
+  "mixer": {
+    "id": "stock-mp2k-v1"
+  },
+  "gameHint": null,
+  "cycles": 0,
+  "capacity": 2,
+  "masterVolume": 15,
+  "reverb": 0,
+  "samplesPerFrame": 0,
+  "sampleRate": 21024,
+  "frequencyScale": 399,
+  "activePcm": 1,
+  "activePsg": 0,
+  "groups": [
+    {
+      "address": 33566720,
+      "songHeader": 0,
+      "updating": false,
+      "trackCapacity": 1,
+      "instrumentBank": 134218240,
+      "tempoIncrement": 0,
+      "tracks": [
+        {
+          "index": 0,
+          "address": 33570816,
+          "groupAddress": 33566720,
+          "status": 128,
+          "active": true,
+          "wait": 0,
+          "note": 0,
+          "velocity": 0,
+          "volume": 100,
+          "pan": -32,
+          "bend": 0,
+          "bendRange": 0,
+          "modulation": 0,
+          "modulationMode": 0,
+          "sequence": 134238208,
+          "voiceHead": 33558608,
+          "instrumentBank": 134218240,
+          "programCandidates": [
+            24,
+            25
+          ],
+          "voiceIds": [
+            "pcm-0"
+          ]
+        }
+      ]
+    }
+  ],
+  "voices": [
+    {
+      "id": "pcm-0",
+      "pool": "pcm",
+      "slot": 0,
+      "address": 33558608,
+      "active": true,
+      "status": 18,
+      "state": "decay",
+      "type": 0,
+      "note": 72,
+      "key": 60,
+      "velocity": 110,
+      "priority": 0,
+      "gate": 0,
+      "envelope": 200,
+      "envelopeMax": 255,
+      "gainKind": "driver-coefficient",
+      "adsr": {
+        "attack": 10,
+        "decay": 240,
+        "sustain": 128,
+        "release": 64
+      },
+      "baseVolume": [
+        180,
+        120
+      ],
+      "storedGainBytes": [
+        150,
+        100
+      ],
+      "effectiveVolume": [
+        150,
+        100
+      ],
+      "gain": [
+        0.5882352941176471,
+        0.39215686274509803
+      ],
+      "frequency": 44100,
+      "frequencyUnits": "Hz",
+      "phaseStep": 2.097594738006592,
+      "sample": {
+        "header": 134221824,
+        "dataAddress": 134221840,
+        "cursor": 134221848,
+        "length": 128,
+        "loopStart": 16,
+        "encoding": "signed8",
+        "looped": true,
+        "position": 8,
+        "fractionalPosition": 4194304,
+        "remaining": 120,
+        "previewAddress": 134221848,
+        "preview": [
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5
+        ]
+      },
+      "ownerAddress": 33570816,
+      "groupAddress": 33566720,
+      "trackIndex": 0,
+      "previous": 0,
+      "next": 0,
+      "instrumentCandidates": [
+        24,
+        25
+      ],
+      "resolvedInstrumentCandidates": [
+        {
+          "program": 24,
+          "entryAddress": 134218528,
+          "via": "direct",
+          "keyIndex": null
+        },
+        {
+          "program": 25,
+          "entryAddress": 134218540,
+          "via": "direct",
+          "keyIndex": null
+        }
+      ],
+      "trackProgramCandidates": [
+        24,
+        25
+      ]
+    },
+    {
+      "id": "pcm-1",
+      "pool": "pcm",
+      "slot": 1,
+      "address": 33558672,
+      "active": false,
+      "status": 0,
+      "state": "inactive",
+      "type": 0,
+      "note": 0,
+      "key": 0,
+      "velocity": 0,
+      "priority": 0,
+      "gate": 0,
+      "envelope": 0,
+      "envelopeMax": 255,
+      "gainKind": "driver-coefficient",
+      "adsr": {
+        "attack": 0,
+        "decay": 0,
+        "sustain": 0,
+        "release": 0
+      },
+      "baseVolume": [
+        0,
+        0
+      ],
+      "storedGainBytes": [
+        0,
+        0
+      ],
+      "effectiveVolume": [
+        0,
+        0
+      ],
+      "gain": [
+        0,
+        0
+      ],
+      "frequency": 0,
+      "frequencyUnits": "Hz",
+      "phaseStep": 0,
+      "sample": null,
+      "ownerAddress": 0,
+      "groupAddress": null,
+      "trackIndex": null,
+      "previous": 0,
+      "next": 0,
+      "instrumentCandidates": [],
+      "resolvedInstrumentCandidates": [],
+      "trackProgramCandidates": []
+    }
+  ],
+  "warnings": [],
+  "adapterId": "mp2k-soundinfo-v1",
+  "capabilities": [
+    "voices",
+    "tracks",
+    "instrument-matching",
+    "events",
+    "sample-preview"
+  ]
+}

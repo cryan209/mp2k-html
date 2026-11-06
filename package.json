@@ -5,6 +5,11 @@
   "description": "Standalone HTML MP2k music player for GBA ROMs and GSF dumps.",
   "scripts": {
     "start": "python3 -m http.server 8000",
-    "test": "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc test/smoke.js"
+    "test": "node test/run.js && node --test test/regression.js",
+    "test:gs1": "node test/gs1-driver.js",
+    "test:gsf": "node test/gsf-driver.js"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

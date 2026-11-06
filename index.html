@@ -1,7 +1,8 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GBA MP2k Music Player</title>
 <style>
 * { box-sizing:border-box; margin:0; padding:0; }
@@ -130,20 +131,93 @@ button.ctrl.active { background:#6366f1; border-color:#6366f1; color:#fff; }
   .debug-section { border-right:0; border-bottom:1px solid #1e2235; }
   .debug-stats { grid-template-columns:repeat(2, 1fr); }
 }
+
+/* Shared alignment and progressive disclosure keep playback controls in one place. */
+body { background:#0c1018; color:#b8c4d8; padding:32px 20px; font-family:system-ui,-apple-system,sans-serif; gap:0; }
+.app-header, .player-panel, .controls-row, .advanced-panel, .debug-panel, .file-actions { width:min(960px,100%); }
+.app-header { margin-bottom:22px; display:flex; justify-content:space-between; align-items:center; gap:16px; }
+.app-header .file-actions { width:auto; order:0; margin:0; flex-shrink:0; }
+.system-stats { padding:0 16px 12px; }
+#tableRow { width:100%; margin-bottom:10px; }
+h1 { font-size:22px; color:#e6edf7; letter-spacing:-.4px; text-transform:none; margin-bottom:5px; }
+.app-header p { font-size:13px; color:#8492a8; }
+.player-panel { padding:20px; border-radius:12px; background:#111827; border-color:#253047; }
+#status { color:#a0aec2; font-size:12px; min-height:20px; }
+#songSelect { font-size:14px; height:40px; min-width:0; }
+.btn-play, .btn-stop { width:40px; height:40px; flex-shrink:0; }
+.controls-row { justify-content:flex-start; margin:12px 0; gap:8px; }
+button.ctrl, select.ctrl { min-height:34px; font-size:12px; border-color:#303d55; background:#182235; }
+button:focus-visible, select:focus-visible, summary:focus-visible, input:focus-visible, label.ctrl:focus-visible { outline:2px solid #a5b4fc; outline-offset:3px; }
+.advanced-panel { margin-top:10px; border:1px solid #253047; border-radius:8px; background:#101725; overflow:hidden; }
+summary { padding:13px 16px; cursor:pointer; color:#c7d2e5; font-size:13px; }
+summary span { color:#8492a8; font-size:12px; margin-left:12px; }
+.advanced-controls { padding:0 16px 14px; margin:0; }
+.synth-panel { width:100%; margin:0; border:0; }
+#info { padding:0 16px 16px; margin:0; text-align:left; color:#92a2ba; }
+.file-actions { justify-content:flex-start; order:-1; margin:0 0 18px; }
+.file-actions label { cursor:pointer; padding:9px 15px; border:1px solid #5365a0; border-radius:6px; background:#273967; color:#e2e8ff; font-size:13px; }
+#dropmsg { font-size:12px; color:#8998af; margin:20px 0 8px; }
+.tracks-grid { grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:8px; }
+.track-cell { padding:8px; }.track-label,.track-inst,.track-note { font-size:11px; }
+.live-keyboard { margin-top:16px; }.live-keyboard-title { font-size:11px; }.live-keyboard-canvas { height:100px; }
+.mix-panel { margin-top:20px; border-top:1px solid #29354a; padding-top:18px; }
+.section-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px; }
+.section-heading h2 { font-size:15px; font-weight:600; color:#e4ecf8; }
+.section-heading span,.mix-facts { font-size:12px; color:#94a5bf; }
+.mix-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+.mix-card { background:#0b1220; border:1px solid #253047; border-radius:8px; padding:12px; min-width:0; }
+.mix-card h3 { font-size:12px; color:#b8c8e2; margin-bottom:10px; font-weight:500; }
+.mix-card.output { border-color:#5065a3; grid-column:span 2; }
+.mix-meter { display:flex; gap:6px; align-items:center; margin-top:5px; font:10px monospace; color:#8294b1; }
+.mix-meter meter { width:100%; height:12px; accent-color:#818cf8; }
+.mix-meter meter::-webkit-meter-bar { background:#243047; border:0; border-radius:4px; }
+.mix-meter meter::-webkit-meter-optimum-value { background:#818cf8; border-radius:4px; }
+.mix-meter meter::-moz-meter-bar { background:#818cf8; }
+.mix-level { white-space:pre-line; line-height:1.7; font:10px monospace; color:#b8c8e2; margin-top:8px; }
+.mix-facts { margin-top:14px; line-height:1.8; font-variant-numeric:tabular-nums; }
+.mix-note { color:#8190a6; font-size:11px; line-height:1.6; margin-top:10px; max-width:720px; }
+.waveform-box img:not([src]) { visibility:hidden; }
+[hidden] { display:none !important; }
+@media(max-width:600px) { body { padding:20px 12px; }.player-panel { padding:14px; }.mix-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } summary span { display:block; margin:5px 0 0 16px; }.section-heading { align-items:flex-start; flex-direction:column; } }
+
+.driver-panel { margin-top:22px; padding-top:18px; border-top:1px solid #29354a; }
+.driver-controls { display:flex; align-items:center; flex-wrap:wrap; gap:12px; }
+.driver-controls label { display:flex; align-items:center; gap:6px; font-size:12px; color:#a4b4cc; }
+.driver-controls select { background:#182235; color:#c7d2e5; border:1px solid #303d55; border-radius:4px; padding:6px; }
+.driver-table-wrap { width:100%; overflow:auto; border:1px solid #253047; border-radius:6px; margin-top:12px; }
+.driver-table { width:100%; border-collapse:collapse; font-size:12px; text-align:left; font-variant-numeric:tabular-nums; }
+.driver-table th { color:#93a6c5; font-weight:500; background:#0b1220; }
+.driver-table td,.driver-table th { padding:9px 10px; border-bottom:1px solid #202c41; white-space:nowrap; }
+.driver-table tr:last-child td { border-bottom:0; }
+.driver-table td { color:#b8c8e2; }
+.driver-table button { background:none; border:0; color:#b2bcff; font:inherit; cursor:pointer; text-decoration:underline; text-underline-offset:3px; }
+.driver-table tr.selected { background:#27334c; }
+.driver-table td.empty { white-space:normal; color:#8190a6; padding:18px; }
+.driver-detail { background:#0b1220; border:1px solid #303d55; padding:14px; border-radius:8px; margin-top:12px; }
+.driver-detail h3 { font-size:13px; color:#dce5f7; margin-bottom:12px; }
+.driver-detail dl { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.driver-detail dt { font-size:11px; color:#8190a6; }.driver-detail dd { font:12px monospace; margin-top:4px; overflow-wrap:anywhere; color:#bfcee4; }
+#driverSamplePreview { display:block; width:100%; height:90px; background:#080e18; margin-top:16px; border-radius:4px; }
+.driver-tracks { border:1px solid #253047; border-radius:6px; margin-top:12px; }.driver-tracks .driver-table-wrap { border:0; margin-top:0; }
+@media(max-width:600px) { .driver-detail dl { grid-template-columns:repeat(2,minmax(0,1fr)); }.driver-controls { align-items:flex-start; } }
+
+.trace-body { padding:0 14px 14px; }
+#driverNoteTimeline,#driverEnvelopeTimeline { display:block; width:100%; background:#080e18; border:1px solid #253047; border-radius:6px; margin-top:12px; }
+#driverNoteTimeline { height:240px; }#driverEnvelopeTimeline { height:100px; }
 </style>
 </head>
 <body>
-<h1>GBA MP2k Music Player</h1>
+<header class="app-header"><div><h1>GBA MP2k Music Player</h1><p>Play, inspect and compare game audio</p></div><div class="file-actions">
+  <input id="filePicker" type="file" accept=".gba,.bin,.gsf,.gsflib,.minigsf,.zip,.7z,.gbs">
+  <label class="ctrl" for="filePicker">Choose File</label>
+</div></header>
 
 <div class="player-panel">
   <div id="status">Loading ROM…</div>
-  <div class="song-row" id="tableRow" style="display:none">
-    <select id="tableSelect" class="ctrl" style="flex:1" title="Detected song tables — music tables have higher average track count"></select>
-  </div>
   <div class="song-row">
     <select id="songSelect" disabled></select>
-    <button class="btn-play" id="btnPlay" disabled>▶</button>
-    <button class="btn-stop" id="btnStop">■</button>
+    <button class="btn-play" id="btnPlay" aria-label="Play" disabled>▶</button>
+    <button class="btn-stop" id="btnStop" aria-label="Stop">■</button>
   </div>
   <div class="poly-row" id="polyRow" style="display:none">
     <div class="poly-bar-wrap">
@@ -152,24 +226,53 @@ button.ctrl.active { background:#6366f1; border-color:#6366f1; color:#fff; }
     </div>
     <span class="poly-label" id="polyLabel">0 / 8</span>
   </div>
-  <div class="poly-row" id="armCpuRow" style="display:none" title="ARM7 duty cycle: % of the emulated 16.7MHz GBA clock spent executing vs asleep in BIOS Halt/Stop/IntrWait">
-    <div class="poly-bar-wrap">
-      <div class="cpu-bar-fill" id="armCpuFill"></div>
-    </div>
-    <span class="poly-label" id="armCpuLabel">ARM CPU 0%</span>
-  </div>
-  <div class="poly-row" id="iwramRow" style="display:none" title="IWRAM footprint: fraction of the 32KB bank the running program currently holds non-zero data in">
-    <div class="poly-bar-wrap">
-      <div class="iwram-bar-fill" id="iwramFill"></div>
-    </div>
-    <span class="poly-label" id="iwramLabel">IWRAM 0%</span>
-  </div>
-  <div class="poly-row" id="ewramRow" style="display:none" title="EWRAM footprint: fraction of the 256KB bank the running program currently holds non-zero data in">
-    <div class="poly-bar-wrap">
-      <div class="ewram-bar-fill" id="ewramFill"></div>
-    </div>
-    <span class="poly-label" id="ewramLabel">EWRAM 0%</span>
-  </div>
+  <section id="gsfMixPanel" class="mix-panel" hidden aria-label="GSF live mixing">
+    <div class="section-heading"><h2>Live mix</h2><span id="gsfMixState">Waiting for playback</span></div>
+    <div class="mix-grid" id="gsfMixGrid"></div>
+    <div class="mix-facts" id="gsfMixFacts"></div>
+    <p class="mix-note">Output meters follow playback. Source meters follow emulation, which runs ahead to buffer audio. Direct Sound contains the game’s combined instruments.</p>
+    <section class="driver-panel" aria-label="GSF driver voices">
+      <div class="section-heading"><h2>Driver voices</h2><span id="driverState">Waiting for driver initialization</span></div>
+      <div class="driver-controls">
+        <label>Player <select id="driverGroupFilter" aria-label="Filter driver player"><option value="all">All players</option></select></label>
+        <label><input id="driverShowInactive" type="checkbox"> Include inactive slots</label>
+        <button class="ctrl" id="driverFreeze" type="button" aria-pressed="false">Freeze view</button>
+        <button class="ctrl" id="driverExport" type="button" disabled>Save snapshot</button>
+      </div>
+      <p class="mix-note" id="driverSummary">Start GSF playback to inspect the game's voice state.</p>
+      <div class="driver-table-wrap"><table class="driver-table">
+        <thead><tr><th>Voice</th><th>Owner</th><th>Note</th><th>State</th><th>Envelope</th><th>Gain A / B</th><th>Instrument</th><th>Pitch</th></tr></thead>
+        <tbody id="driverVoices"></tbody>
+      </table></div>
+      <div id="driverVoiceDetail" class="driver-detail" hidden>
+        <h3 id="driverDetailTitle">Voice detail</h3>
+        <dl id="driverDetailFields"></dl>
+        <canvas id="driverSamplePreview" width="640" height="90" aria-label="Raw sample data near the driver cursor"></canvas>
+        <p class="mix-note" id="driverSampleCaption"></p>
+      </div>
+      <details class="driver-tracks" id="driverTracePanel">
+        <summary>Event recording <span>Notes, releases, slot reuse and envelope history</span></summary>
+        <div class="trace-body">
+          <div class="driver-controls">
+            <button class="ctrl" id="driverRecord" type="button">Record events</button>
+            <button class="ctrl" id="driverRecordStop" type="button" disabled>Stop recording</button>
+            <button class="ctrl" id="driverTraceExport" type="button" disabled>Save recording</button>
+            <button class="ctrl" id="driverTraceClear" type="button" disabled>Clear</button>
+          </div>
+          <p class="mix-note" id="driverTraceState">Recording is off. Enable it after the driver initializes.</p>
+          <canvas id="driverNoteTimeline" width="900" height="240" aria-label="Driver voice activity over the last ten seconds"></canvas>
+          <canvas id="driverEnvelopeTimeline" width="900" height="100" aria-label="Selected voice envelope and gain history"></canvas>
+          <p class="mix-note">Last 10 emulated seconds. Select a voice above for envelope (white), gain A (indigo) and gain B (teal). Recording captures status writes between UI updates; level curves are sampled at note onset and up to 15 times per second afterwards. Full buffers discard the oldest events.</p>
+          <details class="trace-recent"><summary>Recent events</summary><div class="driver-table-wrap"><table class="driver-table"><thead><tr><th>Time</th><th>Event</th><th>Voice</th><th>Note</th><th>Owner</th></tr></thead><tbody id="driverTraceEvents"></tbody></table></div></details>
+        </div>
+      </details>
+      <details class="driver-tracks"><summary>Sequencer tracks <span>Controllers, instrument selections and voice links</span></summary>
+        <div class="driver-table-wrap"><table class="driver-table"><thead><tr><th>Player / track</th><th>State</th><th>Program candidates</th><th>Vol</th><th>Pan</th><th>Bend</th><th>Voices</th><th>Sequence cursor</th></tr></thead><tbody id="driverTracks"></tbody></table></div>
+      </details>
+      <p class="mix-note" id="driverWarnings"></p>
+      <p class="mix-note">Driver gains are coefficients, not isolated audio levels. Instrument matches can be ambiguous; a track's current program can differ from its releasing voices. This view follows emulation ahead of playback.</p>
+    </section>
+  </section>
   <div class="tracks-grid" id="tracksGrid"></div>
   <div class="live-keyboard">
     <div class="live-keyboard-head">
@@ -186,11 +289,19 @@ button.ctrl.active { background:#6366f1; border-color:#6366f1; color:#fff; }
   <button class="ctrl" id="btnAllTracks">All Tracks</button>
   <button class="ctrl" id="btnExportWav" title="Render the selected track offline with the GSF LLE engine and download it as a WAV">Export WAV</button>
   <button class="ctrl" id="btnDebug">Debug</button>
-  <select class="ctrl" id="engineSelect" title="Playback engine">
+  <select class="ctrl" id="engineSelect" aria-label="Playback engine" title="Playback engine">
     <option value="mp2k-hle" selected>MP2K HLE</option>
     <option value="gsf-lle">GSF LLE</option>
     <option value="gbs-lle">GBS LLE</option>
   </select>
+
+</div>
+
+<details class="advanced-panel" id="hleAudioSettings">
+  <summary>Audio settings <span>HLE backend, voices and sample rate</span></summary>
+  <div class="controls-row advanced-controls">  <div class="song-row" id="tableRow" style="display:none">
+    <select id="tableSelect" class="ctrl" style="flex:1" title="Detected song tables — music tables have higher average track count"></select>
+  </div>
   <select class="ctrl" id="backendSelect" title="Playback backend">
     <option value="webaudio" selected>Web Audio graph</option>
     <option value="software">Software mixer (experimental)</option>
@@ -222,9 +333,10 @@ button.ctrl.active { background:#6366f1; border-color:#6366f1; color:#fff; }
     <option value="36314">36314 Hz</option>
     <option value="40137">40137 Hz</option>
     <option value="42048">42048 Hz</option>
-  </select>
-</div>
-
+  </select></div>
+</details>
+<details class="advanced-panel" id="instrumentSettings">
+<summary>Instruments &amp; synthesis <span>Overrides and waveform preview</span></summary>
 <div class="synth-panel" id="synthPanel">
   <div class="synth-head">
     <div class="synth-title">Synth Instrument Overrides</div>
@@ -265,6 +377,8 @@ button.ctrl.active { background:#6366f1; border-color:#6366f1; color:#fff; }
   </div>
 </div>
 
+</details>
+
 <div class="debug-panel" id="debugPanel">
   <div class="debug-head">
     <div class="debug-title">Sequencer Debug</div>
@@ -297,19 +411,42 @@ button.ctrl.active { background:#6366f1; border-color:#6366f1; color:#fff; }
   </div>
 </div>
 
-<div id="info"></div>
+<details class="advanced-panel source-details"><summary>Source information</summary><div class="system-stats">  <div class="poly-row" id="armCpuRow" style="display:none" title="ARM7 duty cycle: % of the emulated 16.7MHz GBA clock spent executing vs asleep in BIOS Halt/Stop/IntrWait">
+    <div class="poly-bar-wrap">
+      <div class="cpu-bar-fill" id="armCpuFill"></div>
+    </div>
+    <span class="poly-label" id="armCpuLabel">ARM CPU 0%</span>
+  </div>
+  <div class="poly-row" id="iwramRow" style="display:none" title="IWRAM footprint: fraction of the 32KB bank the running program currently holds non-zero data in">
+    <div class="poly-bar-wrap">
+      <div class="iwram-bar-fill" id="iwramFill"></div>
+    </div>
+    <span class="poly-label" id="iwramLabel">IWRAM 0%</span>
+  </div>
+  <div class="poly-row" id="ewramRow" style="display:none" title="EWRAM footprint: fraction of the 256KB bank the running program currently holds non-zero data in">
+    <div class="poly-bar-wrap">
+      <div class="ewram-bar-fill" id="ewramFill"></div>
+    </div>
+    <span class="poly-label" id="ewramLabel">EWRAM 0%</span>
+  </div>
+</div><div id="info"></div></details>
 <div id="dropmsg">Drop a GBA ROM, GSF dump, minigsf, gsflib, ZIP, 7z, or GBS here</div>
-<div class="file-actions">
-  <input id="filePicker" type="file" accept=".gba,.bin,.gsf,.gsflib,.minigsf,.zip,.7z,.gbs">
-  <label class="ctrl" for="filePicker">Choose File</label>
-</div>
+
 
 <script src="gsf.js"></script>
 <script src="gbs.js"></script>
 <script src="psg_dmg.js"></script>
+<script src="gsf_driver.js"></script>
+<script src="gsf_trace.js"></script>
 <script src="gsf_emulator.js"></script>
 <script src="z80_emulator.js"></script>
 <script src="dmg_emulator.js"></script>
+<script src="audio_dsp.js"></script>
+<script src="player_tasks.js"></script>
 <script src="mp2k.js"></script>
+<script src="player_loading.js"></script>
+<script src="mixing_ui.js"></script>
+<script src="driver_ui.js"></script>
+<script src="trace_ui.js"></script>
 </body>
 </html>

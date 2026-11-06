@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Player browser checks</title>
+<style>body { font: 16px system-ui; margin: 2rem; } pre { white-space: pre-wrap; } iframe { width: 100%; height: 400px; }</style>
+<h1>Player browser checks</h1>
+<button id="run">Run checks</button>
+<pre id="results" role="status">Ready</pre>
+<iframe src="../index.html" title="Player under test"></iframe>
+<script src="../audio_dsp.js"></script>
+<script>
+const results = document.getElementById('results');
+const check = (condition, message) => {
+  if (!condition) throw Error(message);
+  results.textContent += '\nPASS: ' + message;
+};
+document.getElementById('run').onclick = async () => {
+  results.textContent = 'Running…';
+  document.getElementById('run').disabled = true;
+  try {
+    const player = document.querySelector('iframe').contentWindow;
+    const gbs = new Uint8Array(0x72);
+    gbs.set([71, 66, 83, 1, 2, 1]);
+    const view = new DataView(gbs.buffer);
+    view.setUint16(6, 0x400, true); view.setUint16(8, 0x400, true);
+    view.setUint16(10, 0x401, true); view.setUint16(12, 0xfffe, true);
+    gbs.set(new TextEncoder().encode('Browser fixture'), 16);
+    gbs.set([0xc9, 0xc9], 0x70);
+    await player.initWithBuffer(gbs.buffer, { name: 'fixture.gbs' });
+    const doc = player.document;
+    check(doc.getElementById('engineSelect').value === 'gbs-lle', 'GBS import selects the correct engine');
+    check(doc.getElementById('songSelect').options.length === 2, 'GBS import populates songs');
+    const note = doc.getElementById('previewNote');
+    note.focus();
+    note.dispatchEvent(new player.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    check(doc.getElementById('songSelect').selectedIndex === 0, 'Input arrow keys do not change songs');
+    doc.getElementById('engineSelect').value = 'mp2k-hle';
+    doc.getElementById('engineSelect').dispatchEvent(new player.Event('change', { bubbles: true }));
+    check(doc.getElementById('status').textContent.includes('MP2K HLE'), 'Engine switching updates status');
+
+    // A tiny real ARM program repeatedly fills FIFO A while timer 0 clocks audio.
+    const words = [0xe59f0020,0xe3a01080,0xe5801084,0xe59f1018,0xe5801080,0xe59f1014,0xe5801100,0xe59f1010,0xe58010a0,0xeafffffd,0x04000000,0x03040000,0x0080fe00,0x40404040];
+    const program = new ArrayBuffer(12 + words.length * 4), code = new DataView(program);
+    code.setUint32(0, 0x08000000, true); code.setUint32(4, 0x08000000, true); code.setUint32(8, words.length * 4, true);
+    words.forEach((word, i) => code.setUint32(12 + i * 4, word, true));
+    const compressed = await new Response(new Blob([program]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer();
+    const file = new Uint8Array(16 + compressed.byteLength);
+    file.set([80, 83, 70, 34]); new DataView(file.buffer).setUint32(8, compressed.byteLength, true);
+    file.set(new Uint8Array(compressed), 16);
+    await player.initWithBuffer(file.buffer, { name: 'meter-fixture.gsf' });
+    check(doc.getElementById('engineSelect').value === 'gsf-lle', 'GSF import selects the emulator');
+    doc.getElementById('btnPlay').click();
+    await new Promise(resolve => setTimeout(resolve, 700));
+    check(!doc.getElementById('gsfMixPanel').hidden, 'GSF live mix panel is visible');
+    const mix = player.gs1Debug.gsfMixingInfo();
+    check(mix.playing && mix.channels[0].rms[1] > 0 && mix.output.rms[1] > 0, 'Real ARM FIFO program drives live source and output meters');
+    doc.getElementById('btnStop').click();
+    const originalDriverReader=player.gs1Debug.gsfDriver;
+    let driverFixture=await (await fetch('driver-fixture.json')).json();
+    player.gs1Debug.gsfDriver=()=>structuredClone(driverFixture);
+    await new Promise(resolve=>setTimeout(resolve,350));
+    check(doc.getElementById('driverSummary').textContent.includes('1 / 2 PCM'), 'Driver UI shows decoded voice capacity');
+    const voiceButton=doc.querySelector('#driverVoices button');voiceButton.click();voiceButton.focus();
+    await new Promise(resolve=>setTimeout(resolve,350));
+    check(doc.activeElement===voiceButton, 'Live driver refresh preserves voice-button keyboard focus');
+    check(!doc.getElementById('driverVoiceDetail').hidden && doc.getElementById('driverDetailFields').textContent.includes('44100'), 'Voice selection exposes decoded pitch and detailed fields');
+    doc.getElementById('driverFreeze').click();
+    driverFixture.voices[0].frequency=22050;
+    await new Promise(resolve=>setTimeout(resolve,350));
+    check(doc.getElementById('driverDetailFields').textContent.includes('44100'), 'Freeze view retains the selected snapshot');
+    doc.getElementById('driverFreeze').click();
+    check(doc.getElementById('driverDetailFields').textContent.includes('22050'), 'Resume view refreshes driver data');
+    doc.getElementById('driverShowInactive').checked=true;
+    doc.getElementById('driverShowInactive').dispatchEvent(new player.Event('change',{bubbles:true}));
+    check(doc.getElementById('driverVoices').children.length===2, 'Inactive-slot toggle exposes the full pool');
+    const playerFilter=doc.getElementById('driverGroupFilter');playerFilter.value=String(driverFixture.groups[0].address);
+    playerFilter.dispatchEvent(new player.Event('change',{bubbles:true}));
+    check(doc.getElementById('driverVoices').children.length===1, 'Player filter follows verified voice ownership');
+    const traceMethods=['gsfTraceStart','gsfTraceStop','gsfTrace','gsfTraceClear'];
+    const originalTraceMethods=Object.fromEntries(traceMethods.map(name=>[name,player.gs1Debug[name]]));
+    let traceFixture=await (await fetch('driver-trace-fixture.json')).json();
+    player.gs1Debug.gsfTrace=()=>traceFixture;
+    player.gs1Debug.gsfTraceStart=()=>{traceFixture.active=true;return traceFixture;};
+    player.gs1Debug.gsfTraceStop=()=>{traceFixture.active=false;return traceFixture;};
+    player.gs1Debug.gsfTraceClear=()=>{traceFixture=null;};
+    doc.getElementById('driverTracePanel').open=true;
+    doc.getElementById('driverRecord').click();
+    check(doc.getElementById('driverTraceState').textContent.startsWith('Recording') && doc.getElementById('driverTraceEvents').children.length>0, 'Event recording UI shows captured note events and timeline');
+    doc.getElementById('driverRecordStop').click();
+    check(doc.getElementById('driverTraceState').textContent.startsWith('Stopped'), 'Event recording stops without changing playback controls');
+    doc.getElementById('driverTraceClear').click();
+    check(doc.getElementById('driverTraceExport').disabled, 'Clear removes the recording and disables export');
+    Object.assign(player.gs1Debug,originalTraceMethods);
+    player.gs1Debug.gsfDriver=originalDriverReader;
+
+
+    for (const type of ['gs1', 'gs2', 'mgat']) {
+      const ctx = new OfflineAudioContext(2, 8192, 48000);
+      await ctx.audioWorklet.addModule('../audio_worklet.js');
+      const worklet = new AudioWorkletNode(ctx, 'gs-reverb', {
+        numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2,
+        processorOptions: { type, numDmaBuffers: 4 },
+      });
+      let processorError = false;
+      worklet.onprocessorerror = () => { processorError = true; };
+      const input = ctx.createBuffer(2, 8192, 48000);
+      input.getChannelData(0)[0] = 1; input.getChannelData(1)[0] = 1;
+      const source = ctx.createBufferSource();
+      source.buffer = input; source.connect(worklet); worklet.connect(ctx.destination); source.start();
+      const actual = await ctx.startRendering();
+      const expectedL = new Float32Array(8192), expectedR = new Float32Array(8192);
+      GsAudioDSP.createGsReverb(48000, type, 4)(input.getChannelData(0), input.getChannelData(1), expectedL, expectedR);
+      check(!processorError && actual.getChannelData(0).every((value, i) => Math.abs(value - expectedL[i]) < 1e-6)
+        && actual.getChannelData(1).every((value, i) => Math.abs(value - expectedR[i]) < 1e-6), type + ' worklet matches reference stereo reverb');
+    }
+    results.textContent += '\nAll browser checks passed.';
+  } catch (error) {
+    results.textContent += '\nFAIL: ' + error.message;
+    console.error(error);
+  } finally {
+    document.getElementById('run').disabled = false;
+  }
+};
+</script>
+</html>

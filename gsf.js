@@ -229,7 +229,7 @@
     const entries = [];
     let pos = cdOffset;
     for (let i = 0; i < cdCount; i++) {
-      if (dv.getUint32(pos, true) !== 0x02014b50) break;
+      if (pos + 46 > buf.byteLength || dv.getUint32(pos, true) !== 0x02014b50) throw new Error('Invalid ZIP directory');
       const method = dv.getUint16(pos + 10, true);
       const csize = dv.getUint32(pos + 20, true);
       const usize = dv.getUint32(pos + 24, true);
@@ -237,26 +237,32 @@
       const extraLen = dv.getUint16(pos + 30, true);
       const commentLen = dv.getUint16(pos + 32, true);
       const localOff = dv.getUint32(pos + 42, true);
+      if (dv.getUint16(pos + 8, true) & 1) throw new Error('Encrypted ZIP files are not supported');
+      if (pos + 46 + fnLen + extraLen + commentLen > buf.byteLength) throw new Error('Truncated ZIP directory');
       const name = new TextDecoder().decode(u8.subarray(pos + 46, pos + 46 + fnLen));
       pos += 46 + fnLen + extraLen + commentLen;
       if (!name.endsWith('/')) entries.push({ name, method, csize, usize, localOff });
     }
 
-    const files = {};
+    const files = Object.create(null);
     for (const entry of entries) {
+      if (entry.localOff + 30 > buf.byteLength || dv.getUint32(entry.localOff, true) !== 0x04034b50) throw new Error('Invalid ZIP local header');
       const lhFnLen = dv.getUint16(entry.localOff + 26, true);
       const lhExtraLen = dv.getUint16(entry.localOff + 28, true);
       const dataOff = entry.localOff + 30 + lhFnLen + lhExtraLen;
+      if (dataOff + entry.csize > buf.byteLength) throw new Error('Truncated ZIP entry');
       let data;
       if (entry.method === 0) {
+        if (entry.csize !== entry.usize) throw new Error(`Invalid stored ZIP entry size: ${entry.name}`);
         data = u8.slice(dataOff, dataOff + entry.usize);
       } else if (entry.method === 8) {
         data = await inflate(u8.subarray(dataOff, dataOff + entry.csize), 'deflate-raw');
       } else {
-        continue;
+        throw new Error(`Unsupported ZIP compression method: ${entry.method}`);
       }
-      const base = entry.name.split('/').pop();
-      files[base] = data.buffer;
+      if (data.byteLength !== entry.usize) throw new Error(`Invalid ZIP entry size: ${entry.name}`);
+      if (Object.hasOwn(files, entry.name)) throw new Error(`Duplicate archive path: ${entry.name}`);
+      files[entry.name] = data.buffer;
     }
     return files;
   }
@@ -276,7 +282,7 @@
   }
 
   function readSevenZipTree(FS, dir = '/out', prefix = '') {
-    const files = {};
+    const files = Object.create(null);
     for (const name of FS.readdir(dir)) {
       if (name === '.' || name === '..') continue;
       const fullPath = `${dir}/${name}`;
@@ -286,7 +292,7 @@
         Object.assign(files, readSevenZipTree(FS, fullPath, relPath));
       } else if (FS.isFile(stat.mode)) {
         const data = FS.readFile(fullPath, { encoding: 'binary' });
-        files[relPath.split('/').pop()] = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+        files[relPath] = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
       }
     }
     return files;
@@ -313,6 +319,30 @@
     const files = readSevenZipTree(FS);
     if (!Object.keys(files).length) throw new Error('7z archive did not contain any supported files');
     return files;
+  }
+
+  // A single memory image cannot combine independent library sets safely.
+  function archiveLibrary(files) {
+    const libraries = Object.keys(files).filter(k => /\.gsflib$/i.test(k));
+    if (libraries.length !== 1) throw new Error(libraries.length
+      ? 'Archive contains multiple GSF libraries. Open one library set at a time.'
+      : 'No .gsflib found in archive');
+    const library = libraries[0];
+    for (const key of Object.keys(files).filter(k => /\.minigsf$/i.test(k))) {
+      const dependencies = Object.entries(tags(files[key])).filter(([tag]) => /^_lib\d*$/.test(tag));
+      for (const [, dependency] of dependencies) {
+        const parts = (key.slice(0, key.lastIndexOf('/') + 1) + dependency.replace(/\\/g, '/')).split('/');
+        const resolved = [];
+        for (const part of parts) {
+          if (part === '..') resolved.pop();
+          else if (part && part !== '.') resolved.push(part);
+        }
+        if (resolved.join('/').toLowerCase() !== library.toLowerCase()) {
+          throw new Error(`Unsupported or missing GSF library dependency: ${key} → ${dependency}`);
+        }
+      }
+    }
+    return library;
   }
 
   async function archiveFiles(buf) {
@@ -342,5 +372,6 @@
     zipFiles,
     sevenZipFiles,
     archiveFiles,
+    archiveLibrary,
   };
 })();

@@ -246,10 +246,12 @@
         throw new Error('Web Audio is not available in this environment');
       }
       this.stop(); // don't let a previous song's buffer keep playing underneath the new one
+      const generation = this.playGeneration;
       this._initCpu(songIndex);
       const Ctx = typeof AudioContext !== 'undefined' ? AudioContext : webkitAudioContext;
       const ctx = this.audioCtx || (this.audioCtx = new Ctx());
       if (ctx.state === 'suspended') await ctx.resume();
+      if (generation !== this.playGeneration) return false;
       const chunkSamples = Math.max(1024, Math.floor(ctx.sampleRate * 0.10));
       this.nextStartTime = ctx.currentTime + 0.03;
       const pump = () => {
@@ -262,6 +264,7 @@
     }
 
     stop() {
+      this.playGeneration = (this.playGeneration || 0) + 1;
       if (this.playTimer) { clearTimeout(this.playTimer); this.playTimer = null; }
       if (this.sources) {
         for (const src of this.sources) { try { src.stop(); } catch (_) {} }

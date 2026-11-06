@@ -540,6 +540,10 @@
       // double-counted for a timer that only becomes enabled now) under the new one.
       if (addr >= 0x04000100 && addr < 0x04000110) this._flushTimers();
       r.data[r.off] = value;
+      if (this.driverTrace?.active && (r.id==='ewram'||r.id==='iwram')) {
+        const canonical=(r.id==='ewram'?0x02000000:0x03000000)+r.off;
+        if(this.driverTrace.contains(canonical))this.driverTrace.write(canonical,value);
+      }
       if (addr >= 0x04000100 && addr < 0x04000110) this._refreshTimerCache();
       this._logIoWrite(addr, loggedValue, 1);
       // Mirror PSG register bytes into the shared PsgDmg module's canonical register file
@@ -706,6 +710,10 @@
       data[(off + 1) & mask] = (value >>> 8) & 0xff;
       data[(off + 2) & mask] = (value >>> 16) & 0xff;
       data[(off + 3) & mask] = (value >>> 24) & 0xff;
+      if(this.driverTrace?.active) {
+        const canonical=(data===this.ewram?0x02000000:0x03000000)+off;
+        if(this.driverTrace.contains(canonical))for(let i=0;i<4;i++)this.driverTrace.write(canonical+i,(value>>>(i*8))&255);
+      }
     }
 
     // Golden Sun crash investigation: track every POP-driven read from the
@@ -1100,6 +1108,11 @@
       // Underruns repeat the previous byte: each one time-stretches the waveform by a
       // sample (pitch flat + warble when frequent). fastMode-safe cheap tally.
       if (wasEmpty) {
+        const routing = this.io[0x82] | (this.io[0x83] << 8);
+        if (routing & (channel === 'A' ? 0x0300 : 0x3000)) {
+          if (channel === 'A') this.fifoRoutedUnderrunsA = (this.fifoRoutedUnderrunsA || 0) + 1;
+          else this.fifoRoutedUnderrunsB = (this.fifoRoutedUnderrunsB || 0) + 1;
+        }
         if (channel === 'A') this.fifoUnderrunsA = (this.fifoUnderrunsA || 0) + 1;
         else this.fifoUnderrunsB = (this.fifoUnderrunsB || 0) + 1;
       }
@@ -1287,6 +1300,23 @@
       if (soundCntL & (1 << (isRight ? 10 : 14))) psgMix += psgOut[2];
       if (soundCntL & (1 << (isRight ? 11 : 15))) psgMix += psgOut[3];
       const psgScaled = psgMix * (128 / 15) * psgVolumeRatio * (masterVol / 7);
+      if (this.mixMonitor) {
+        const monitor = this.mixMonitor;
+        const side = isRight ? 1 : 0;
+        monitor.count[side]++;
+        for (let source = 0; source < 6; source++) {
+          let sample = 0;
+          if (source < 2) sample = source === (isRight ? 0 : 1) ? dsScaled : 0;
+          else if (soundCntL & (1 << ((isRight ? 8 : 12) + source - 2))) {
+            sample = psgOut[source - 2] * (128 / 15) * psgVolumeRatio * (masterVol / 7);
+          }
+          const index = source * 2 + side;
+          monitor.sumSq[index] += (sample / 512) ** 2;
+          monitor.peak[index] = Math.max(monitor.peak[index], Math.abs(sample / 512));
+        }
+        if (Math.abs(dsScaled + psgScaled) > 511) monitor.clipped++;
+      }
+
 
       // Real hardware adds a BIAS then clips the unsigned result to 0..3FFh; with the default
       // bias (200h) that's an effective signed range of roughly ±511 before bias. GBATEK notes
@@ -4304,9 +4334,9 @@
     }
 
     async _loadArchive(buf, source = {}) {
-      const files = await tools.archiveFiles(buf);
+      const files = source.archiveFiles || await tools.archiveFiles(buf);
       if (!files) return null;
-      const libKey = Object.keys(files).find(k => /\.gsflib$/i.test(k));
+      const libKey = tools.archiveLibrary(files);
       if (!libKey) throw new Error('No .gsflib found in archive');
       const libDecoded = await tools.decodeProgram(files[libKey], { kind: 'gsflib', name: libKey });
       const libInfo = await tools.programInfo(files[libKey]);
@@ -4405,6 +4435,56 @@
         }
       }
       return fallback;
+    }
+
+    driverSnapshot() {
+      return window.GsfDriver?.snapshot(this.bus,{source:this.source}) || { supported: false, reason: 'Driver inspector is unavailable.' };
+    }
+
+    startDriverTrace(options={}) {
+      const snapshot=this.driverSnapshot();
+      if(!snapshot.supported)throw Error(snapshot.reason);
+      this.bus.driverTrace=window.GsfDriver.createTrace(this.bus,snapshot,options);
+      return this.bus.driverTrace.read();
+    }
+
+    stopDriverTrace() { this.bus?.driverTrace?.stop(); return this.driverTrace(); }
+    clearDriverTrace() { this.bus?.driverTrace?.stop(); if(this.bus)this.bus.driverTrace=null; }
+    driverTrace(limit=4096) { return this.bus?.driverTrace?.read(limit)||null; }
+
+    // Bounded, read-only metering; never steps the CPU or enables diagnostic tracing.
+    mixingInfo() {
+      if (!this.bus) return null;
+      const bus = this.bus;
+      const monitor = bus.mixMonitor || (bus.mixMonitor = {
+        sumSq: new Float64Array(12), peak: new Float64Array(12), count: new Uint32Array(2), clipped: 0,
+      });
+      let channels = ['Direct Sound A', 'Direct Sound B', 'Square 1', 'Square 2', 'Wave', 'Noise'].map((name, source) => ({
+        name,
+        rms: [0, 1].map(side => Math.sqrt(monitor.sumSq[source * 2 + side] / Math.max(1, monitor.count[side]))),
+        peak: [monitor.peak[source * 2], monitor.peak[source * 2 + 1]],
+      }));
+      if (monitor.count[0] || monitor.count[1]) monitor.previousChannels = channels;
+      else if (this._stream && (bus.io[0x84] & 0x80) && monitor.previousChannels) channels = monitor.previousChannels;
+      const clipped = monitor.clipped;
+      monitor.sumSq.fill(0); monitor.peak.fill(0); monitor.count.fill(0); monitor.clipped = 0;
+      const stream = this._stream;
+      const time = stream?.ctx.currentTime || 0;
+      const audible = stream?.meterFrames?.find(frame => frame.start <= time && time < frame.end);
+      if (stream?.meterFrames) stream.meterFrames = stream.meterFrames.filter(frame => frame.end > time);
+      return {
+        playing: !!stream && !stream.stopped,
+        channels, clipped,
+        output: audible?.output || { rms: [0, 0], peak: [0, 0] },
+        bufferedSeconds: stream ? Math.max(0, stream.nextTime - time) : 0,
+        streamUnderruns: stream?.underruns || 0,
+        fifoUnderruns: { a: bus.fifoRoutedUnderrunsA || 0, b: bus.fifoRoutedUnderrunsB || 0 },
+        sourceRate: stream?.rate || this._directSoundSampleRate(0),
+        outputRate: stream?.ctx.sampleRate || 0,
+        masterEnabled: !!(bus.io[0x84] & 0x80),
+        soundCntL: bus.read16(0x04000080), soundCntH: bus.read16(0x04000082),
+        cycles: bus.cycles,
+      };
     }
 
     _soundBiasOutput() {
@@ -4525,6 +4605,7 @@
       if (entryIndex !== this.activeEntryIndex) this.selectEntry(entryIndex);
       if (!this.cpu) this._initCpu();
       this.stop(); // tear down any previous stream before rewinding state
+      const generation = this.playGeneration;
       const debug = !!options.debug;
 
       const FALLBACK_SAMPLE_RATE = 13379;
@@ -4595,6 +4676,7 @@
       let firstSampleCycles = -1;
       await new Promise(resolve => {
         const slice = () => {
+          if (generation !== this.playGeneration) { resolve(); return; }
           const deadline = now() + 12;
           let done = false;
           while (now() < deadline) {
@@ -4609,6 +4691,7 @@
         };
         setTimeout(slice, 0);
       });
+      if (generation !== this.playGeneration) return false;
       const warmupWallMs = Math.max(1, now() - warmupWallStart);
 
       const sourceRate = this._directSoundSampleRate(0);
@@ -4710,6 +4793,7 @@
       try {
         ctx = new AudioContext();
         await ctx.resume();
+        if (generation !== this.playGeneration) { await ctx.close(); return false; }
       } catch (err) {
         console.warn('[GsfEngine] Audio init failed:', err);
         return this.diagnostics;
@@ -4729,6 +4813,7 @@
         consumed: 0,    // whole source samples consumed = floor(srcPos); drives trimming
         trimOffset: 0,  // samples spliced off the front of the live arrays
         underruns: 0,
+        meterFrames: [],
       };
       this._stream = stream;
       // Start the CPU-load ring buffer fresh at the steady-state streaming point (not
@@ -4802,6 +4887,16 @@
         const src = ctx.createBufferSource();
         src.buffer = buffer;
         src.connect(ctx.destination);
+        const output = { rms: [0, 0], peak: [0, 0] };
+        for (let side = 0; side < 2; side++) {
+          const data = side === 0 ? left : right;
+          let energy = 0, peak = 0;
+          for (let i = 0; i < data.length; i++) { energy += data[i] * data[i]; peak = Math.max(peak, Math.abs(data[i])); }
+          output.rms[side] = Math.sqrt(energy / Math.max(1, data.length));
+          output.peak[side] = peak;
+        }
+        stream.meterFrames = stream.meterFrames.filter(frame => frame.end > ctx.currentTime);
+        stream.meterFrames.push({ start: stream.nextTime, end: stream.nextTime + outN / outRate, output });
         src.start(stream.nextTime);
         stream.nextTime += outN / outRate;
       };
@@ -4834,6 +4929,7 @@
         if (stream.nextTime - ctx.currentTime < TARGET_AHEAD_SEC) {
           // Emulate until a chunk's worth of new samples exists, bounded by a
           // wall-clock slice so the UI thread stays responsive.
+          if (generation !== this.playGeneration) return false;
           const deadline = now() + 12;
           while (!reachedEnd() && producedTotal() - stream.consumed < SRC_NEEDED && now() < deadline) {
             if (fastPlayback) {
@@ -4875,6 +4971,8 @@
     }
 
     stop() {
+      this.bus?.driverTrace?.stop('playback-stopped');
+      this.playGeneration = (this.playGeneration || 0) + 1;
       if (this._stream) {
         const s = this._stream;
         this._stream = null;

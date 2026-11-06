@@ -1,0 +1,23 @@
+const appHost = require('./app-harness');
+module.exports = function fixture() {
+  const app=appHost(), engine=app.evaluate('standardGsfEngine');
+  engine.memory=app.evaluate('GsfEmulator.createMemoryImage()');engine._initCpu();
+  const bus=engine.bus;
+  const base=0x02001000, group=0x02003000, track=0x02004000, voice=base+0x50, bank=0x08000200, sample=0x08001000;
+  bus.write32(0x03007ff0,base);bus.write32(base,0x68736d53);bus.write8(base+6,2);bus.write8(base+7,15);
+  bus.write32(base+0x14,21024);bus.write32(base+0x18,399);bus.write32(base+0x24,group);bus.write32(base+0x38,0x08000101);
+  engine.memory.rom.set([0xf0,0xb5,0x44,0x46,0x4d,0x46,0x56,0x46,0x5f,0x46,0xf0,0xb4],0x100);
+  bus.write32(group+0x34,0x68736d53);bus.write8(group+8,1);bus.write32(group+0x2c,track);bus.write32(group+0x30,bank);
+  bus.write8(track,0x80);bus.write8(track+0x12,100);bus.write8(track+0x14,0xe0);bus.write32(track+0x20,voice);bus.write32(track+0x40,0x08005000);
+  const entry=new Uint8Array([0,60,0,0,0,16,0,8,10,240,128,64]);
+  engine.memory.rom.set(entry,0x200+24*12);engine.memory.rom.set(entry,0x200+25*12);
+  entry.forEach((v,i)=>bus.write8(track+0x24+i,v));
+  const header=new DataView(engine.memory.rom.buffer);header.setUint32(0x1000+8,16,true);header.setUint32(0x1000+12,128,true);
+  engine.memory.rom[0x1003]=0x40;engine.memory.rom.fill(64,0x1010,0x1090);
+  bus.write8(voice,0x12);bus.write8(voice+1,0);bus.write8(voice+2,180);bus.write8(voice+3,120);
+  [10,240,128,64].forEach((v,i)=>bus.write8(voice+4+i,v));bus.write8(voice+8,60);bus.write8(voice+9,200);
+  bus.write8(voice+0xa,150);bus.write8(voice+0xb,100);bus.write8(voice+0x11,72);bus.write8(voice+0x12,110);
+  bus.write32(voice+0x18,120);bus.write32(voice+0x1c,0x400000);bus.write32(voice+0x20,44100);
+  bus.write32(voice+0x24,sample);bus.write32(voice+0x28,sample+16+8);bus.write32(voice+0x2c,track);
+  return {app,engine,bus,base,group,track,voice,bank,sample};
+};

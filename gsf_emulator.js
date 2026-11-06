@@ -2686,7 +2686,10 @@
     }
 
     _multiplyLong(instr) {
-      const isSigned = !(instr & 0x00400000);
+      // Bit 22 (U) set = signed (SMULL/SMLAL); clear = unsigned (UMULL/UMLAL). This was
+      // inverted, which made MP2K's MidiKeyToFreq (UMULL by fineAdjust<<24) drop a whole
+      // semitone whenever fine pitch was >= 128 — audible as warble on LFO vibrato.
+      const isSigned = !!(instr & 0x00400000);
       const accumulate = !!(instr & 0x00200000);
       const setFlags = !!(instr & 0x00100000);
       const rdHi = (instr >>> 16) & 0xf;
@@ -2705,8 +2708,9 @@
       this._writeReg(rdLo, lo, 'arm-long-mul', pc);
       this._writeReg(rdHi, hi, 'arm-long-mul', pc);
       if (setFlags) {
-        const n = result < 0n ? CPSR_N : 0;
-        const z = result === 0n ? CPSR_Z : 0;
+        // Flags reflect the 64-bit register result, not the unbounded BigInt.
+        const n = (hi & 0x80000000) ? CPSR_N : 0;
+        const z = (lo | hi) === 0 ? CPSR_Z : 0;
         this.cpsr = (this.cpsr & ~(CPSR_N | CPSR_Z | CPSR_C | CPSR_V)) | n | z;
       }
     }

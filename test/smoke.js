@@ -158,6 +158,29 @@ check(st.r0 === 42 && st.r1 === 1, 'selfTest ARM basics (r0=42, r1=1)');
   check((cpu.regs[2] >>> 0) === 0x11000022, 'odd LDRH rotates (got ' + (cpu.regs[2] >>> 0).toString(16) + ')');
 })();
 
+// --- 7b. long multiply signedness: bit 22 set = SMULL, clear = UMULL ---
+// MP2K's MidiKeyToFreq relies on UMULL by fineAdjust<<24; treating it as signed dropped
+// pitch by a semitone whenever fine pitch >= 128 (Golden Sun vibrato warble).
+(function () {
+  var memory = E.createMemoryImage();
+  var view = new DataView(memory.rom.buffer);
+  view.setUint32(0, 0xe0832190, true); // umull r2, r3, r0, r1
+  view.setUint32(4, 0xe0c32190, true); // smull r2, r3, r0, r1
+  view.setUint32(8, 0xe0d32190, true); // smulls r2, r3, r0, r1
+  var bus = new E.GbaMemoryBus(memory);
+  var cpu = new E.Arm7Cpu(bus, 0x08000000);
+  cpu.regs[0] = 0x00010000; cpu.regs[1] = 0xd0000000;
+  cpu.step();
+  check((cpu.regs[3] >>> 0) === 0x0000d000 && (cpu.regs[2] >>> 0) === 0, 'UMULL is unsigned (hi ' + (cpu.regs[3] >>> 0).toString(16) + ')');
+  cpu.regs[0] = 0x00010000; cpu.regs[1] = 0xd0000000;
+  cpu.step();
+  check((cpu.regs[3] >>> 0) === 0xffffd000 && (cpu.regs[2] >>> 0) === 0, 'SMULL is signed (hi ' + (cpu.regs[3] >>> 0).toString(16) + ')');
+  cpu.regs[0] = 0xffffffff; cpu.regs[1] = 1;
+  cpu.step();
+  check((cpu.regs[3] >>> 0) === 0xffffffff && (cpu.regs[2] >>> 0) === 0xffffffff && (cpu.cpsr & 0x80000000) !== 0 && (cpu.cpsr & 0x40000000) === 0,
+    'SMULLS -1*1 sets N, clears Z');
+})();
+
 // --- 8. Halt wakes on mid-frame timer IRQ at scanline granularity ---
 (function () {
   var memory = E.createMemoryImage();

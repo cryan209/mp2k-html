@@ -430,15 +430,27 @@
       if (addr === 0x04000084) return this._soundCntXRead();
       if (addr === 0x04000085) return 0;
       if (addr >= 0x04000090 && addr < 0x040000a0) return this._waveRamRead(addr);
-      const r = this.region(addr);
-      if (!r || r.off >= r.data.length) {
-        this.unmappedReads++;
-        // Open bus: unmapped reads return the prefetch latch (last fetched opcode),
-        // byte-laned by address; BIOS-region reads return the tracked BIOS latch.
-        const latch = addr < 0x00004000 ? this.biosOpenBus : this.openBus;
-        return (latch >>> ((addr & 3) << 3)) & 0xff;
+      // Inlined region() dispatch (same ranges/masks as region(), kept in sync with it)
+      // to avoid allocating a fresh {id,data,off} object on every single byte read --
+      // this is the CPU's single most frequent bus call, firing for every data access
+      // and for every read16/read32 byte lane.
+      if (addr >= 0x02000000 && addr < 0x03000000) return this.ewram[(addr - 0x02000000) & 0x3ffff];
+      if (addr >= 0x03000000 && addr < 0x04000000) return this.iwram[(addr - 0x03000000) & 0x7fff];
+      if (addr >= 0x04000000 && addr < 0x04000400) return this.io[addr - 0x04000000];
+      if (addr >= 0x05000000 && addr < 0x05000400) return this.palette[addr - 0x05000000];
+      if (addr >= 0x06000000 && addr < 0x06018000) return this.vram[addr - 0x06000000];
+      if (addr >= 0x07000000 && addr < 0x07000400) return this.oam[addr - 0x07000000];
+      if (addr >= 0x08000000 && addr < 0x0e000000) {
+        const off = (addr - 0x08000000) & 0x01ffffff;
+        if (off < this.memory.rom.length) return this.memory.rom[off];
+      } else if (addr >= 0x0e000000 && addr < 0x0e010000) {
+        return this.sram[addr - 0x0e000000];
       }
-      return r.data[r.off];
+      this.unmappedReads++;
+      // Open bus: unmapped reads return the prefetch latch (last fetched opcode),
+      // byte-laned by address; BIOS-region reads return the tracked BIOS latch.
+      const latch = addr < 0x00004000 ? this.biosOpenBus : this.openBus;
+      return (latch >>> ((addr & 3) << 3)) & 0xff;
     }
 
     read16(addr) {
@@ -470,20 +482,33 @@
     write8(addr, value) {
       addr >>>= 0;
       value &= 0xff;
-      const r = this.region(addr);
-      if (!r || r.id === 'rom' || r.off >= r.data.length) {
+      // Inlined region() dispatch (same ranges/masks as region(), kept in sync with it)
+      // to avoid allocating a fresh {id,data,off} object on every single byte write --
+      // this is the CPU's single most frequent bus call, firing for every data store
+      // and for every write16/write32 byte lane. regionId/regionData/regionOff stand
+      // in for the old r.id/r.data/r.off.
+      let regionId, regionData, regionOff;
+      if (addr >= 0x02000000 && addr < 0x03000000) { regionId = 'ewram'; regionData = this.ewram; regionOff = (addr - 0x02000000) & 0x3ffff; }
+      else if (addr >= 0x03000000 && addr < 0x04000000) { regionId = 'iwram'; regionData = this.iwram; regionOff = (addr - 0x03000000) & 0x7fff; }
+      else if (addr >= 0x04000000 && addr < 0x04000400) { regionId = 'io'; regionData = this.io; regionOff = addr - 0x04000000; }
+      else if (addr >= 0x05000000 && addr < 0x05000400) { regionId = 'palette'; regionData = this.palette; regionOff = addr - 0x05000000; }
+      else if (addr >= 0x06000000 && addr < 0x06018000) { regionId = 'vram'; regionData = this.vram; regionOff = addr - 0x06000000; }
+      else if (addr >= 0x07000000 && addr < 0x07000400) { regionId = 'oam'; regionData = this.oam; regionOff = addr - 0x07000000; }
+      else if (addr >= 0x08000000 && addr < 0x0e000000) { regionId = 'rom'; regionData = this.memory.rom; regionOff = (addr - 0x08000000) & 0x01ffffff; }
+      else if (addr >= 0x0e000000 && addr < 0x0e010000) { regionId = 'sram'; regionData = this.sram; regionOff = addr - 0x0e000000; }
+      if (!regionId || regionId === 'rom' || regionOff >= regionData.length) {
         this.unmappedWrites++;
         return;
       }
       // Track whether the ROM's ISR ever mirrors IF into the BIOS IRQ flags halfword at
       // 0x03007FF8 (any IWRAM mirror) — IntrWait HLE keys its wait condition off this.
-      if (r.id === 'iwram' && (r.off === 0x7ff8 || r.off === 0x7ff9)) this.biosIrqFlagsWritten = true;
+      if (regionId === 'iwram' && (regionOff === 0x7ff8 || regionOff === 0x7ff9)) this.biosIrqFlagsWritten = true;
       // Track whether the ROM ever configures DISPSTAT — see dispstatWritten above.
       if (addr === 0x04000004 || addr === 0x04000005) this.dispstatWritten = true;
       // WAITCNT (0x04000204): recompute the cached ROM fetch costs when the game
       // reprograms the Game Pak wait states.
       if (addr === 0x04000204 || addr === 0x04000205) {
-        r.data[r.off] = value;
+        regionData[regionOff] = value;
         this._updateWaitstates();
       }
       // Tally writes to the PSG channel registers (Square1/2, Wave, Noise), fastMode-safe.
@@ -504,7 +529,7 @@
       // IF is write-one-to-clear. Hardware IRQ sources set these bits internally;
       // CPU-visible writes acknowledge requests instead of storing the written value.
       if (addr === 0x04000202 || addr === 0x04000203) {
-        r.data[r.off] &= (~value) & 0xff;
+        regionData[regionOff] &= (~value) & 0xff;
         this._logIoWrite(addr, value, 1);
         return;
       }
@@ -534,14 +559,14 @@
       let dmaEnableInit = -1;
       if (addr >= 0x04000102 && addr <= 0x0400010e && ((addr - 0x04000102) & 3) === 0) {
         const ch = (addr - 0x04000102) >> 2;
-        const oldEnable = r.data[r.off] & 0x80;
+        const oldEnable = regionData[regionOff] & 0x80;
         if ((value & 0x80) && !oldEnable) timerEnableInit = ch;
       }
       if (addr >= IO_DMA_START && addr < IO_DMA_END) {
         const dmaOff = addr - IO_DMA_START;
         if (dmaOff % 12 === 11) {
           const ch = Math.floor(dmaOff / 12);
-          const oldEnable = r.data[r.off] & 0x80;
+          const oldEnable = regionData[regionOff] & 0x80;
           if ((value & 0x80) && !oldEnable) dmaEnableInit = ch;
         }
       }
@@ -549,9 +574,9 @@
       // configuration first, so the pending un-synced span isn't re-interpreted (or
       // double-counted for a timer that only becomes enabled now) under the new one.
       if (addr >= 0x04000100 && addr < 0x04000110) this._flushTimers();
-      r.data[r.off] = value;
-      if (this.driverTrace?.active && (r.id==='ewram'||r.id==='iwram')) {
-        const canonical=(r.id==='ewram'?0x02000000:0x03000000)+r.off;
+      regionData[regionOff] = value;
+      if (this.driverTrace?.active && (regionId==='ewram'||regionId==='iwram')) {
+        const canonical=(regionId==='ewram'?0x02000000:0x03000000)+regionOff;
         if(this.driverTrace.contains(canonical))this.driverTrace.write(canonical,value);
       }
       if (addr >= 0x04000100 && addr < 0x04000110) this._refreshTimerCache();

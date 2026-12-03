@@ -478,15 +478,21 @@
     }
 
     // Fraction of the interval [start, start+len) (wrapping mod 8) spent in the high duty steps.
+    // Called twice per PSG mix at the DirectSound FIFO sample rate (hundreds of thousands of
+    // times per second of playback), so the two-segment [a,b] pairs are summed inline instead
+    // of through a `segments` array of arrays -- same arithmetic, same order, no per-call alloc.
     _squareStepAreaHigh(start, len, highSteps) {
       highSteps = Math.max(0, Math.min(8, highSteps | 0));
       if (len <= 0) return (((start % 8) + 8) % 8) < highSteps ? 1 : 0;
       if (len >= 8) return highSteps / 8;
       const s = ((start % 8) + 8) % 8;
       const end = s + len;
-      const segments = end <= 8 ? [[s, end]] : [[s, 8], [0, end - 8]];
-      let highTime = 0;
-      for (const [a, b] of segments) highTime += Math.max(0, Math.min(b, highSteps) - a);
+      let highTime;
+      if (end <= 8) {
+        highTime = Math.max(0, Math.min(end, highSteps) - s);
+      } else {
+        highTime = Math.max(0, Math.min(8, highSteps) - s) + Math.max(0, Math.min(end - 8, highSteps) - 0);
+      }
       return highTime / len;
     }
 
